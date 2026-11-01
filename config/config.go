@@ -38,6 +38,8 @@ type Config struct {
 	DatabaseURL string
 	// RouteReloadInterval 定时重载路由间隔
 	RouteReloadInterval time.Duration
+	// AllowOrigins 允许跨域访问的来源（CORS），为空时用内置默认值
+	AllowOrigins []string
 	// Services 初始后端服务路由表（启动时若 DB 为空则自动导入）
 	Services []ServiceConfig
 	// Whitelist 初始白名单路由（启动时若 DB 为空则自动导入）
@@ -52,6 +54,20 @@ type Config struct {
 	NacosPassword   string // Nacos 密码
 	NacosGroup      string // 配置分组，默认 DEFAULT_GROUP
 	UseServiceDiscovery bool // 是否使用服务发现（从 Nacos 获取 ZebraRBAC 地址）
+}
+
+// loadAllowOrigins 读取 CORS 白名单：支持 yaml 列表 app.AllowOrigins，
+// 也支持环境变量 ZEBRA_GW_APP_ALLOWORIGINS="https://a.com,https://b.com" 的逗号分隔写法。
+func loadAllowOrigins() []string {
+	var out []string
+	for _, item := range viper.GetStringSlice("app.AllowOrigins") {
+		for _, part := range strings.Split(item, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }
 
 func Load() *Config {
@@ -97,6 +113,7 @@ func Load() *Config {
 		CacheTTL:            viper.GetInt("app.CacheTTL"),
 		DatabaseURL:         viper.GetString("app.DatabaseURL"),
 		RouteReloadInterval: reloadInterval,
+		AllowOrigins:        loadAllowOrigins(),
 		
 		// Nacos 配置
 		NacosServerAddr:     viper.GetString("nacos.server_addr"),
