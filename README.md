@@ -169,6 +169,25 @@ ZebraGateway/
 
 ---
 
+## 🧭 在 ZebraOps 中的位置
+
+网关是平台的**唯一入口**，也是**唯一做授权的地方**。它做三件事：验 JWT → 拿 `method + uri` 找 RBAC 判权限 → 反代到后端服务。
+
+```
+浏览器 ──▶ Gateway :4121 ──┬── /rbac/*   ──▶ ZebraRBAC   :4122
+                          ├── /cicd/*   ──▶ ZebraCICD   :4123
+                          ├── /rag/*    ──▶ ZebraRAG    :4124
+                          └── /agent/*  ──▶ ZebraAgent  :4125
+```
+
+- 路由表与白名单存 PostgreSQL，**热更新不重启**（`RouteReloadInterval`，默认 30s）。
+- 上游请求头会注入用户身份，后端服务据此做二次判断（不是替代鉴权）。
+- `{id}` 模板匹配：`GET /cicd/api/k8s/clusters/1/pods` 命中权限点 `GET /cicd/api/k8s/clusters/{id}/pods`。
+
+**AI 层的接入方式**：小马的每一次工具调用都要过网关。授权用 **on-behalf-of JWT**——用「发起人」的权限求交集，不是用一个超管账号跑所有事。这样小马永远不会比操作它的人权限更大。
+
+---
+
 ## 🔧 配置说明
 
 配置文件路径：`config/configs.yaml`，所有字段均可通过环境变量 `ZEBRA_GW_APP_<字段名>` 覆盖（Viper 自动绑定）。
@@ -458,3 +477,55 @@ PostgreSQL                   ← 共享数据库
 ## 📄 License
 
 [MIT](./LICENSE)
+
+## 🧪 测试与质量现状
+
+**无自动化测试**。当前验证靠三条真实链路：
+
+1. 正/负向鉴权：合法 token 200、无 token 401、越权 403。
+2. 路由热更新：改库 → 等一个 reload 周期 → 请求生效，不重启进程。
+3. CORS：`ZEBRA_GW_APP_ALLOWORIGINS` 里的来源能过，其他来源 403（空 body + `Vary: Origin`）。
+
+## ⚠️ 已知限制
+
+- **动态路由没有管理界面**：只能走 REST API 或自带 CLI，运维侧不友好。
+- **无熔断 / 限流 / 重试**：后端慢了就是整体慢。
+- **CORS 白名单手工维护**，新域名忘了加就是浏览器侧 403（空 body，很容易误判成鉴权失败）。
+- **权限缓存有窗口**：改权限后最多 `CacheTTL` 秒才生效。
+
+---
+
+## 🔐 凭据与配置
+
+本仓库**不含任何真实凭据**：
+
+- `.env` / `deploy/local/stack.env` 已从版本库移除并加入 `.gitignore`，只保留 `.env.example` / `stack.env.example` 模板。
+- 配置文件（`config/configs.yaml`）中的 `DatabaseURL`、`JWTSecret`、`JenkinsPass`、`GitLabToken`、`redis.password` 等字段已清空，一律由环境变量注入。
+- 需要本地运行时：`cp .env.example .env` 后填自己的值。
+
+| 变量 | 用途 |
+|---|---|
+| `SECRET_KEY` / `ZEBRA_GW_APP_JWTSECRET` | JWT 签名密钥，RBAC 与 Gateway 必须一致 |
+| `PG_*` / `ZEBRA_APP_DATABASEURL` | PostgreSQL 连接 |
+| `ZEBRA_APP_JENKINSPASS`、`ZEBRA_APP_GITLABTOKEN` | 外部系统凭据 |
+
+> 历史提交里可能仍残留早期明文口令。仓库为私有，但**建议轮换** Jenkins / GitLab / PG 口令，并把轮换后的值只放在本地 `.env`。
+
+## 🔗 相关仓库
+
+平台按仓库拆分，均托管在私有 GitLab（ZebraOps 组）：
+
+| 仓库 | 角色 |
+|---|---|
+| [ZebraAdmin](https://gitlab.com/zebra-ops/zebra-admin) | 前端控制台 |
+| [ZebraGateway](https://gitlab.com/zebra-ops/zebra-gateway) | API 网关（鉴权 + 反向代理） |
+| [ZebraRBAC](https://gitlab.com/zebra-ops/zebra-rbac) | 身份与权限中心 |
+| [ZebraCICD](https://gitlab.com/zebra-ops/zebra-cicd) | 发布 / K8s 执行中枢 |
+| [ZebraRAG](https://gitlab.com/zebra-ops/zebra-rag) | 知识库与检索 |
+| [ZebraAgent](https://gitlab.com/zebra-ops/zebra-agent) | AI 层：MCP 工具面 + 小马助手 |
+
+## 📚 文档
+
+- 设计系统与前端规范：`DESIGN.md`
+- 平台总览、AI Native 改造记录、运维手册：Notion「ZebraOps」空间
+- 本机落地笔记（含踩坑记录）：Obsidian vault `NumaStudio/300_Engineering/zebra-ops/`
