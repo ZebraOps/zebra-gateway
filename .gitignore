@@ -52,7 +52,7 @@ config/configs.local.yaml
 tmp/
 temp/
 *.tmp
-cache/
+/cache/
 
 # OS-specific
 .DS_Store
