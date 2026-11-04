@@ -284,12 +284,11 @@ func TestServeProxy(t *testing.T) {
 			},
 		},
 		{
-			// 已知缺陷（见交付报告）：前缀匹配没有边界判断，"/rbacx/users" 命中 "/rbac"，
-			// 被转发到上游 "/apix/users"。正确行为应为 404；修复后本用例应改为期望 404。
-			name: "前缀无边界匹配（当前实现缺陷）", method: "GET", path: "/rbacx/users", wantStatus: 200,
+			// W1 已修：前缀必须落在路径分段边界上，/rbacx 不再命中 /rbac。
+			name: "前缀边界之外的路径不匹配", method: "GET", path: "/rbacx/users", wantStatus: 404,
 			check: func(t *testing.T) {
-				if p, _, _ := rbacUp.snapshot(); p != "/apix/users" {
-					t.Fatalf("上游路径 = %q, 当前实现应转发为 /apix/users（若已修复请改为断言 404）", p)
+				if p, _, _ := rbacUp.snapshot(); p != "" {
+					t.Fatalf("不该转发，但上游收到了 %q", p)
 				}
 			},
 		},
@@ -374,9 +373,8 @@ func TestRewritePath(t *testing.T) {
 		{"裸前缀 + rewrite", "/rbac", "/api"},
 		{"无 rewrite", "/cicd/applications/1", "/applications/1"},
 		{"无匹配路由原样返回", "/other/path", "/other/path"},
-		// 已知缺陷（见交付报告）：前缀匹配缺少边界判断，/rbacx 被当成 /rbac 的子路径。
-		// 正确行为应为原样返回 "/rbacx"；修复后请把 want 改为 "/rbacx"。
-		{"无边界前缀（当前实现缺陷）", "/rbacx", "/apix"},
+		// W1 已修：/rbacx 不是 /rbac 的子路径，原样返回。
+		{"边界之外的前缀原样返回", "/rbacx", "/rbacx"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

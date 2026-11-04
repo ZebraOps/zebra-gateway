@@ -108,6 +108,24 @@ func (m *Manager) Reload() error {
 	return nil
 }
 
+
+// matchPrefix 判断请求路径是否命中某个前缀，且必须落在路径分段边界上。
+// 没有这个判断时 "/rbac" 会吃掉 "/rbacx/users"，请求被转发到错误的上游
+// （/rbacx/users → /apix/users），而且返回 200，排查时完全看不出问题。
+func matchPrefix(path, prefix string) bool {
+	if !strings.HasPrefix(path, prefix) {
+		return false
+	}
+	if len(path) == len(prefix) {
+		return true
+	}
+	// 前缀自身以 "/" 结尾时（如 /api/），后面的任意字符都属于它
+	if strings.HasSuffix(prefix, "/") {
+		return true
+	}
+	return path[len(prefix)] == '/'
+}
+
 // RewritePath 将网关级路径（如 /rbac/organizations）转换为后端服务路径（如 /api/organizations）。
 // 用于权限校验时将请求路径映射为 RBAC 中存储的接口路径。
 // 若无匹配路由则原样返回。
@@ -115,7 +133,7 @@ func (m *Manager) RewritePath(path string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for i := range m.routes {
-		if strings.HasPrefix(path, m.routes[i].Prefix) {
+		if matchPrefix(path, m.routes[i].Prefix) {
 			newPath := strings.TrimPrefix(path, m.routes[i].Prefix)
 			if m.routes[i].Rewrite != "" {
 				newPath = m.routes[i].Rewrite + newPath
@@ -163,7 +181,7 @@ func (m *Manager) ServeProxy(c *gin.Context) {
 	var matched *model.ServiceRoute
 	var proxy *httputil.ReverseProxy
 	for i := range m.routes {
-		if strings.HasPrefix(reqPath, m.routes[i].Prefix) {
+		if matchPrefix(reqPath, m.routes[i].Prefix) {
 			if p, ok := m.proxies[m.routes[i].Target]; ok {
 				matched = &m.routes[i]
 				proxy = p
