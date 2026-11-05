@@ -63,6 +63,13 @@ func (e *upstreamEcho) snapshot() (path, query, method, xfh, userID, body string
 	return e.path, e.query, e.method, e.xfh, e.userID, e.body
 }
 
+// upstreamHost 返回上游服务看到的 Host 头（应被改写为目标地址）。
+func (e *upstreamEcho) upstreamHost() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.host
+}
+
 // newProxyServer 把 gin 引擎挂到真实 httptest.Server 上。
 // 必须用真实服务器：httputil.ReverseProxy 会调用 CloseNotifier，
 // 而 httptest.ResponseRecorder 不实现该接口（会 panic）。
@@ -86,6 +93,12 @@ func doRequest(t *testing.T, srv *httptest.Server, method, path, body string, he
 		t.Fatalf("构造请求失败: %v", err)
 	}
 	for k, v := range headers {
+		if strings.EqualFold(k, "Host") {
+			// net/http 的 Header 里写 "Host" 会被忽略（写请求时排除该键），
+			// 只有 Request.Host 字段才会真正发出自定义 Host。
+			req.Host = v
+			continue
+		}
 		req.Header.Set(k, v)
 	}
 	resp, err := http.DefaultClient.Do(req)
@@ -194,13 +207,34 @@ func TestProxyHandlerForwardsMethodBodyAndHeaders(t *testing.T) {
 	if userID != "u-1" {
 		t.Fatalf("上游 X-User-Id = %q, want u-1（鉴权中间件注入的头应被保留）", userID)
 	}
-	// 已知缺陷（见交付报告）：Director 先覆盖 req.Host 再写 X-Forwarded-Host，
-	// 因此实际值是上游地址而非客户端原始 Host。此处固化当前行为。
-	if xfh != strings.TrimPrefix(up.URL, "http://") {
-		t.Fatalf("X-Forwarded-Host = %q, 当前实现应为上游地址 %q", xfh, strings.TrimPrefix(up.URL, "http://"))
+	// W2：X-Forwarded-Host 必须是客户端真实 Host，而不是被改写后的上游地址。
+	// 上游据此拼回调地址/绝对 URL，写成上游 host 会把请求打回自己。
+	if xfh != "gateway.example.com" {
+		t.Fatalf("X-Forwarded-Host = %q, want gateway.example.com（客户端原始 Host）", xfh)
 	}
-	if xfh == "gateway.example.com" {
-		t.Fatalf("X-Forwarded-Host 意外变成了客户端 Host，若已修复请更新本用例")
+	// req.Host 仍应被改写为上游地址，否则上游虚拟主机路由会失效。
+	wantUpstreamHost := strings.TrimPrefix(up.URL, "http://")
+	if got := up.upstreamHost(); got != wantUpstreamHost {
+		t.Fatalf("上游 Host = %q, want %q", got, wantUpstreamHost)
+	}
+}
+
+// W2 补充：客户端已经带了 X-Forwarded-Host（例如前面还有一层 SLB）时必须保留，
+// 不能再覆盖成客户端 Host，否则链路信息丢失。
+func TestProxyHandlerKeepsClientForwardedHost(t *testing.T) {
+	up := newUpstreamEcho(t)
+	srv := newProxyServer(t, ServiceRoute{Prefix: "/rbac", Target: up.URL, Rewrite: "/api"})
+
+	resp, raw := doRequest(t, srv, http.MethodGet, "/rbac/users", "", map[string]string{
+		"Host":             "gateway.example.com",
+		"X-Forwarded-Host": "edge.example.com",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("状态码 = %d, want 200 (body=%s)", resp.StatusCode, raw)
+	}
+	_, _, _, xfh, _, _ := up.snapshot()
+	if xfh != "edge.example.com" {
+		t.Fatalf("X-Forwarded-Host = %q, want edge.example.com（已有值不应被覆盖）", xfh)
 	}
 }
 

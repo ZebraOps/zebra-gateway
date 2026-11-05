@@ -45,6 +45,11 @@ func ProxyHandler(route ServiceRoute, logger *zap.Logger) gin.HandlerFunc {
 			IdleConnTimeout:     90 * time.Second,
 		},
 		Director: func(req *http.Request) {
+			// 0. 先保存客户端真实 Host。
+			//    第 3 步会把 req.Host 改写成上游地址，之后再取就拿不到原始 Host，
+			//    X-Forwarded-Host 会被写成上游地址，上游据此拼出的绝对 URL/回调地址全部错误。
+			originalHost := req.Host
+
 			// 1. 剥离前缀
 			newPath := strings.TrimPrefix(req.URL.Path, route.Prefix)
 			if newPath == "" || newPath[0] != '/' {
@@ -62,9 +67,9 @@ func ProxyHandler(route ServiceRoute, logger *zap.Logger) gin.HandlerFunc {
 			req.URL.Path = newPath
 			req.Host = targetURL.Host
 
-			// 4. 设置 X-Forwarded-Host，转发真实请求 Host
+			// 4. 设置 X-Forwarded-Host，转发真实请求 Host（客户端已带该头时保留，不覆盖）
 			if req.Header.Get("X-Forwarded-Host") == "" {
-				req.Header.Set("X-Forwarded-Host", req.Host)
+				req.Header.Set("X-Forwarded-Host", originalHost)
 			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
