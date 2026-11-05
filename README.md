@@ -18,7 +18,8 @@
 - 🔐 **JWT 认证 + RBAC 权限校验** — 网关层统一鉴权，上游服务无需关心认证逻辑
 - 🚀 **动态路由热更新** — PostgreSQL 持久化配置，30s 自动同步或 API 实时触发，无需重启
 - ⚡ **权限缓存** — 内存缓存用户权限（可配置 TTL），减少 RBAC 服务调用压力
-- 🎯 **智能路径匹配** — 支持精确匹配 `/rbac/users` 和参数化路径 `/rbac/roles/{role_id}`
+- 🎯 **路径前缀按分段边界匹配** — `/rbac` 只吃 `/rbac` 和 `/rbac/...`，不再吃掉 `/rbacx/users`（2026-11 修复）
+- 🧭 **最长前缀优先** — 启动/热加载时按前缀长度排序，`/agent/api` 不会被 `/agent` 抢先匹配
 - 📋 **白名单机制** — 静态（YAML）+ 动态（DB）双层白名单，灵活配置免鉴权路径
 - 🔄 **反向代理** — 基于 Go 标准库 `httputil.ReverseProxy`，支持路径重写
 - 📊 **结构化日志** — Zap + Lumberjack，JSON 格式日志自动轮转
@@ -529,3 +530,24 @@ PostgreSQL                   ← 共享数据库
 - 设计系统与前端规范：`DESIGN.md`
 - 平台总览、AI Native 改造记录、运维手册：Notion「ZebraOps」空间
 - 本机落地笔记（含踩坑记录）：Obsidian vault `NumaStudio/300_Engineering/zebra-ops/`
+
+
+---
+
+## 新增路由示例：把 RAG 接进来（2026-11）
+
+RAG 服务暴露的是 `/api/*`，网关对外用 `/rag/*`，靠 `rewrite` 做映射：
+
+```sql
+INSERT INTO service_routes (prefix, target, rewrite, description, enabled, created_at, updated_at)
+VALUES ('/rag', 'http://host.docker.internal:4124', '/api', 'RAG 知识库问答', true, now(), now());
+```
+
+效果：
+
+```
+POST /rag/query  →  http://host.docker.internal:4124/api/query
+```
+
+容器访问宿主回环用 `host.docker.internal`，不必让宿主服务绑 `0.0.0.0`。
+改完 `docker restart zebra-gateway`（或在 `/route` 页面触发重载）即生效。
