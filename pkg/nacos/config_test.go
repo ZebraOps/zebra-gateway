@@ -1,6 +1,7 @@
 package nacos
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,34 @@ func sampleGatewayConfig() *GatewayConfig {
 	c.Cache.TTL = 600
 	c.Route.ReloadInterval = "45s"
 	return &c
+}
+
+// W6：Nacos 未初始化（client 为 nil）时不能 panic，要返回明确错误交给调用方降级。
+func TestDiscoverRBACServiceNilClient(t *testing.T) {
+	loader := newTestLoader(nil)
+
+	var (
+		got string
+		err error
+	)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("client 为 nil 时不应 panic，实际 panic: %v", r)
+			}
+		}()
+		got, err = loader.DiscoverRBACService()
+	}()
+
+	if err == nil {
+		t.Fatal("client 为 nil 时应返回错误")
+	}
+	if got != "" {
+		t.Fatalf("失败时不应返回地址，实际 %q", got)
+	}
+	if !strings.Contains(err.Error(), "未初始化") {
+		t.Fatalf("错误信息应说明 client 未初始化，实际 %q", err.Error())
+	}
 }
 
 func TestLoadDatabaseURL(t *testing.T) {

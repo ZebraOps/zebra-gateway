@@ -134,6 +134,12 @@ func (l *ConfigLoader) LoadRouteReloadInterval(defaultValue time.Duration) time.
 // DiscoverRBACService 通过服务发现获取 ZebraRBAC 服务地址
 // 返回格式: http://ip:port
 func (l *ConfigLoader) DiscoverRBACService() (string, error) {
+	// Nacos 未初始化时 client 为 nil（例如本地开发没起 Nacos），
+	// 直接解引用会 panic 打挂整个进程；返回明确错误交给调用方降级。
+	if l.client == nil {
+		return "", fmt.Errorf("nacos client 未初始化，无法发现 zebra-rbac 服务")
+	}
+
 	instance, err := l.client.SelectOneHealthyInstance("zebra-rbac")
 	if err != nil {
 		return "", fmt.Errorf("discover zebra-rbac: %w", err)
