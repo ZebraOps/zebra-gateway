@@ -163,8 +163,8 @@ func (h *RouteHandler) UpdateRoute(c *gin.Context) {
 		types.Error(c, http.StatusInternalServerError, 500, err.Error())
 		return
 	}
-	// Updates(map) 不会回填 route 结构体（gorm 只在 map 更新时写库），
-	// 不回填就返回会把更新前的旧值吐给调用方。
+	// 不依赖 gorm 对 map 更新的内部回填（各版本行为不一致），显式按 updates 回填，
+	// 保证响应体就是本次写库的内容，而不是更新前的旧值。
 	applyRouteUpdates(&route, updates)
 	if err := h.reload(); err != nil {
 		types.Error(c, http.StatusInternalServerError, 500, "路由已更新，但热重载失败: "+err.Error())

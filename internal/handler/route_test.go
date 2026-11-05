@@ -35,8 +35,8 @@ const (
 	fakeModeEmpty int32 = iota
 	fakeModeError
 	fakeModeNoRows
-	fakeModeZeroAffected // 写操作影响 0 行（模拟删除不存在的记录）
-	fakeModeRow          // 查询返回一条完整记录（模拟记录存在）
+	fakeModeZeroAffected    // 写操作影响 0 行（模拟删除不存在的记录）
+	fakeModeRow             // 查询返回一条完整记录（模拟记录存在）
 	fakeModeRowThenQueryErr // 第 1 条查询返回记录，之后查询报错（模拟写库成功但热重载失败）
 )
 
