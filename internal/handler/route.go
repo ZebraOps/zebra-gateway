@@ -211,8 +211,15 @@ func (h *RouteHandler) DeleteRoute(c *gin.Context) {
 		types.Error(c, http.StatusBadRequest, 400, "无效的路由 ID")
 		return
 	}
-	if err := h.manager.DB().Delete(&model.ServiceRoute{}, id).Error; err != nil {
-		types.Error(c, http.StatusInternalServerError, 500, err.Error())
+	result := h.manager.DB().Delete(&model.ServiceRoute{}, id)
+	if result.Error != nil {
+		types.Error(c, http.StatusInternalServerError, 500, result.Error.Error())
+		return
+	}
+	// 删除不存在的记录时 gorm 不报错，只返回影响 0 行；
+	// 不检查 RowsAffected 会把「删了个不存在的东西」伪装成成功。
+	if result.RowsAffected == 0 {
+		types.Error(c, http.StatusNotFound, 404, "路由不存在")
 		return
 	}
 	if err := h.reload(); err != nil {
@@ -366,8 +373,14 @@ func (h *RouteHandler) DeleteWhitelist(c *gin.Context) {
 		types.Error(c, http.StatusBadRequest, 400, "无效的白名单 ID")
 		return
 	}
-	if err := h.manager.DB().Delete(&model.WhitelistRoute{}, id).Error; err != nil {
-		types.Error(c, http.StatusInternalServerError, 500, err.Error())
+	result := h.manager.DB().Delete(&model.WhitelistRoute{}, id)
+	if result.Error != nil {
+		types.Error(c, http.StatusInternalServerError, 500, result.Error.Error())
+		return
+	}
+	// 同 DeleteRoute：影响 0 行说明目标记录不存在，应返回 404 而不是 200 success。
+	if result.RowsAffected == 0 {
+		types.Error(c, http.StatusNotFound, 404, "白名单不存在")
 		return
 	}
 	if err := h.reload(); err != nil {

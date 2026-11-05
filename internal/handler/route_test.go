@@ -474,15 +474,15 @@ func TestUpdateRouteReloadFailureSurfaced(t *testing.T) {
 	}
 }
 
-// 已知缺陷（见交付报告）：Delete 不检查 RowsAffected，
-// 删除不存在的记录也返回 200 success。正确行为应为 404。
-func TestDeleteMissingRowReturnsOK(t *testing.T) {
+// W5：删除不存在的记录时 gorm 返回影响 0 行且无错误，应映射成 404 而不是 200 success。
+func TestDeleteMissingRowReturnsNotFound(t *testing.T) {
 	tests := []struct {
-		name string
-		path string
+		name    string
+		path    string
+		wantMsg string
 	}{
-		{"DeleteRoute", "/admin/routes/12345"},
-		{"DeleteWhitelist", "/admin/whitelists/12345"},
+		{"DeleteRoute", "/admin/routes/12345", "路由不存在"},
+		{"DeleteWhitelist", "/admin/whitelists/12345", "白名单不存在"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -490,11 +490,14 @@ func TestDeleteMissingRowReturnsOK(t *testing.T) {
 			setMode(fakeModeZeroAffected)
 
 			status, resp, raw := call(t, engine, "DELETE", tc.path, "")
-			if status != http.StatusOK || resp.Code != 200 {
-				t.Fatalf("当前实现应返回 200（缺陷），实际 status=%d code=%d body=%s", status, resp.Code, raw)
+			if status != http.StatusNotFound || resp.Code != 404 {
+				t.Fatalf("删除不存在的记录应返回 404，实际 status=%d code=%d body=%s", status, resp.Code, raw)
 			}
-			if !strings.Contains(raw, `"success"`) {
-				t.Fatalf("响应体异常: %s", raw)
+			if !strings.Contains(resp.Message, tc.wantMsg) {
+				t.Fatalf("响应 message = %q, want 包含 %q", resp.Message, tc.wantMsg)
+			}
+			if strings.Contains(raw, `"success"`) {
+				t.Fatalf("不应返回 success: %s", raw)
 			}
 		})
 	}
