@@ -44,6 +44,9 @@ func New(db *gorm.DB, logger *zap.Logger) (*Manager, error) {
 // DB 返回底层 *gorm.DB（供 handler 层使用）。
 func (m *Manager) DB() *gorm.DB { return m.db }
 
+// Logger 返回管理器持有的日志实例，供 handler 层复用同一份 logger。
+func (m *Manager) Logger() *zap.Logger { return m.logger }
+
 // AllRoutes 返回当前内存快照的只读副本（含禁用路由，用于管理接口展示）。
 func (m *Manager) AllRoutes() []model.ServiceRoute {
 	m.mu.RLock()

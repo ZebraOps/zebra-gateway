@@ -15,13 +15,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ZebraOps/ZebraGateway/internal/router"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	loggerpkg "gorm.io/gorm/logger"
 )
 
 // ─── 假 PostgreSQL 驱动：只验证「SQL 出错时映射成哪个状态码」 ───────────────────
@@ -33,12 +36,30 @@ const (
 	fakeModeError
 	fakeModeNoRows
 	fakeModeZeroAffected // 写操作影响 0 行（模拟删除不存在的记录）
+	fakeModeRow          // 查询返回一条完整记录（模拟记录存在）
+	fakeModeRowThenQueryErr // 第 1 条查询返回记录，之后查询报错（模拟写库成功但热重载失败）
 )
 
 var (
 	fakeModes   sync.Map // dsn -> *int32
+	fakeCounts  sync.Map // dsn -> *int32，QueryContext 调用次数
 	fakeCounter int32
 )
+
+// sampleRouteRows 构造一条完整的 service_routes 记录（旧值），列名与 gorm 默认命名一致。
+func sampleRouteRows() *fakeRows {
+	now := time.Now()
+	return &fakeRows{
+		columns: []string{
+			"id", "created_at", "updated_at", "deleted_at",
+			"prefix", "target", "rewrite", "description", "enabled",
+		},
+		rows: [][]driver.Value{{
+			int64(1), now, now, nil,
+			"/old-prefix", "http://old-upstream:4122", "", "旧描述", true,
+		}},
+	}
+}
 
 func init() { sql.Register(fakeDriverName, fakeDriver{}) }
 
@@ -69,12 +90,27 @@ func (c *fakeConn) mode() int32 {
 	return fakeModeEmpty
 }
 
+// querySeq 返回该连接的查询计数，用于「第 N 次查询后开始报错」这类场景。
+func (c *fakeConn) querySeq() *int32 {
+	v, _ := fakeCounts.LoadOrStore(c.dsn, new(int32))
+	return v.(*int32)
+}
+
 func (c *fakeConn) QueryContext(_ context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
-	switch c.mode() {
+	mode := c.mode()
+	if mode == fakeModeRowThenQueryErr {
+		if atomic.AddInt32(c.querySeq(), 1) > 1 {
+			return nil, errors.New("boom: reload query failed")
+		}
+		return sampleRouteRows(), nil
+	}
+	switch mode {
 	case fakeModeError:
 		return nil, errors.New("boom: query failed")
 	case fakeModeNoRows:
 		return nil, sql.ErrNoRows
+	case fakeModeRow:
+		return sampleRouteRows(), nil
 	}
 	return &fakeRows{}, nil
 }
@@ -98,15 +134,41 @@ func (fakeStmt) NumInput() int                              { return -1 }
 func (fakeStmt) Exec([]driver.Value) (driver.Result, error) { return driver.RowsAffected(1), nil }
 func (fakeStmt) Query([]driver.Value) (driver.Rows, error)  { return &fakeRows{}, nil }
 
-type fakeRows struct{}
+type fakeRows struct {
+	columns []string
+	rows    [][]driver.Value
+	next    int
+}
 
-func (*fakeRows) Columns() []string         { return []string{"id"} }
-func (*fakeRows) Close() error              { return nil }
-func (*fakeRows) Next([]driver.Value) error { return io.EOF }
+func (r *fakeRows) Columns() []string {
+	if r.columns == nil {
+		return []string{"id"}
+	}
+	return r.columns
+}
+func (r *fakeRows) Close() error { return nil }
+func (r *fakeRows) Next(dest []driver.Value) error {
+	if r.next >= len(r.rows) {
+		return io.EOF
+	}
+	copy(dest, r.rows[r.next])
+	r.next++
+	return nil
+}
 
 // newTestServer 返回挂好所有管理接口的 gin 引擎，以及切换假 DB 行为的方法。
 func newTestServer(t *testing.T) (*gin.Engine, func(int32)) {
 	t.Helper()
+	engine, setMode, _ := newTestServerWithLogs(t)
+	return engine, setMode
+}
+
+// newTestServerWithLogs 额外返回捕获到的日志，用于断言「失败必须留痕」。
+func newTestServerWithLogs(t *testing.T) (*gin.Engine, func(int32), *observer.ObservedLogs) {
+	t.Helper()
+
+	core, logs := observer.New(zapcore.DebugLevel)
+	logger := zap.New(core)
 
 	id := atomic.AddInt32(&fakeCounter, 1)
 	dsn := fmt.Sprintf("fake-handler-%d", id)
@@ -115,12 +177,12 @@ func newTestServer(t *testing.T) (*gin.Engine, func(int32)) {
 
 	db, err := gorm.Open(postgres.New(postgres.Config{DriverName: fakeDriverName, DSN: dsn}), &gorm.Config{
 		DisableAutomaticPing: true,
-		Logger:               logger.Default.LogMode(logger.Silent),
+		Logger:               loggerpkg.Default.LogMode(loggerpkg.Silent),
 	})
 	if err != nil {
 		t.Fatalf("打开假数据库失败: %v", err)
 	}
-	m, err := router.New(db, zap.NewNop())
+	m, err := router.New(db, logger)
 	if err != nil {
 		t.Fatalf("创建路由管理器失败: %v", err)
 	}
@@ -138,7 +200,7 @@ func newTestServer(t *testing.T) (*gin.Engine, func(int32)) {
 	r.POST("/admin/whitelists", h.CreateWhitelist)
 	r.DELETE("/admin/whitelists/:id", h.DeleteWhitelist)
 
-	return r, func(v int32) { atomic.StoreInt32(mode, v) }
+	return r, func(v int32) { atomic.StoreInt32(mode, v) }, logs
 }
 
 type apiResponse struct {
@@ -236,12 +298,20 @@ func TestRouteHandlerErrorMapping(t *testing.T) {
 			mode: fakeModeError, wantStatus: 500, wantCode: 500, wantMsg: "查询服务路由失败",
 		},
 		{
-			name: "UpdateRoute 数据库错误 → 404（缺陷：应为 500）", method: "PUT", path: "/admin/routes/1", body: `{}`,
-			mode: fakeModeError, wantStatus: 404, wantCode: 404, wantMsg: "路由不存在",
+			name: "UpdateRoute 数据库错误 → 500（W3：DB 故障不能被伪装成 404）", method: "PUT", path: "/admin/routes/1", body: `{}`,
+			mode: fakeModeError, wantStatus: 500, wantCode: 500, wantMsg: "boom",
 		},
 		{
+			// gorm 的「记录不存在」是「查询成功但 0 行」，由 gorm 转成 ErrRecordNotFound；
+			// fakeModeEmpty 正是这种情形。
 			name: "UpdateRoute 路由不存在 → 404", method: "PUT", path: "/admin/routes/1", body: `{}`,
-			mode: fakeModeNoRows, wantStatus: 404, wantCode: 404, wantMsg: "路由不存在",
+			mode: fakeModeEmpty, wantStatus: 404, wantCode: 404, wantMsg: "路由不存在",
+		},
+		{
+			// 驱动直接把 no rows 当错误抛出（不是 gorm.ErrRecordNotFound）时属于 DB 异常，
+			// 不能被当成 404 掩盖掉。
+			name: "UpdateRoute 驱动返回 no rows 错误 → 500", method: "PUT", path: "/admin/routes/1", body: `{}`,
+			mode: fakeModeNoRows, wantStatus: 500, wantCode: 500, wantMsg: "no rows",
 		},
 	}
 
@@ -322,7 +392,89 @@ func TestReloadRoutesResponsePayload(t *testing.T) {
 	}
 }
 
-// 已知缺陷（见交付报告）：Delete/Update 不检查 RowsAffected，
+// W3：DB 故障（连接断/超时等）必须是 5xx，且必须留日志；
+// 只有 gorm.ErrRecordNotFound 才是 404。
+func TestUpdateRouteDBErrorMapsTo500AndLogs(t *testing.T) {
+	engine, setMode, logs := newTestServerWithLogs(t)
+	setMode(fakeModeError)
+
+	status, resp, raw := call(t, engine, "PUT", "/admin/routes/1", `{"prefix":"/x"}`)
+	if status != http.StatusInternalServerError || resp.Code != 500 {
+		t.Fatalf("DB 故障应返回 500，实际 status=%d code=%d body=%s", status, resp.Code, raw)
+	}
+	if !strings.Contains(resp.Message, "boom") {
+		t.Fatalf("响应 message 应带上真实错误，实际 %q", resp.Message)
+	}
+	if logs.FilterMessage("查询服务路由失败").Len() == 0 {
+		t.Fatalf("DB 故障必须记录日志，实际日志: %v", logs.All())
+	}
+}
+
+// W4：Updates(map) 不回填结构体，响应必须是更新后的值而不是旧值。
+func TestUpdateRouteReturnsUpdatedFields(t *testing.T) {
+	engine, setMode := newTestServer(t)
+	setMode(fakeModeRow) // 库里已有 id=1 的旧记录
+
+	body := `{"prefix":"/new-prefix","target":"http://new-upstream:9000","rewrite":"/api2","description":"新描述","enabled":false}`
+	status, resp, raw := call(t, engine, "PUT", "/admin/routes/1", body)
+	if status != http.StatusOK {
+		t.Fatalf("状态码 = %d, want 200 (body=%s)", status, raw)
+	}
+
+	var got struct {
+		ID          uint   `json:"ID"`
+		Prefix      string `json:"prefix"`
+		Target      string `json:"target"`
+		Rewrite     string `json:"rewrite"`
+		Description string `json:"description"`
+		Enabled     bool   `json:"enabled"`
+	}
+	if err := json.Unmarshal(resp.Data, &got); err != nil {
+		t.Fatalf("data 不是合法 JSON: %v (%s)", err, resp.Data)
+	}
+
+	if got.ID != 1 {
+		t.Fatalf("响应 ID = %d, want 1（主键不能被清零）", got.ID)
+	}
+	if got.Prefix != "/new-prefix" {
+		t.Fatalf("响应 prefix = %q, want /new-prefix（不能返回旧值 /old-prefix）", got.Prefix)
+	}
+	if got.Target != "http://new-upstream:9000" {
+		t.Fatalf("响应 target = %q, want http://new-upstream:9000", got.Target)
+	}
+	if got.Rewrite != "/api2" {
+		t.Fatalf("响应 rewrite = %q, want /api2", got.Rewrite)
+	}
+	if got.Description != "新描述" {
+		t.Fatalf("响应 description = %q, want 新描述", got.Description)
+	}
+	if got.Enabled {
+		t.Fatal("响应 enabled = true, want false（map 更新能写入零值，响应也要跟着变）")
+	}
+}
+
+// W4：写库成功但热重载失败时，错误不能被吞掉——既要打日志，也要让调用方看到
+// 「改了但没生效」，否则运维会以为路由已经切换。
+func TestUpdateRouteReloadFailureSurfaced(t *testing.T) {
+	engine, setMode, logs := newTestServerWithLogs(t)
+	setMode(fakeModeRowThenQueryErr) // First 成功，随后 Reload 的查询报错
+
+	status, resp, raw := call(t, engine, "PUT", "/admin/routes/1", `{"prefix":"/new-prefix"}`)
+	if status != http.StatusInternalServerError || resp.Code != 500 {
+		t.Fatalf("热重载失败应返回 500，实际 status=%d code=%d body=%s", status, resp.Code, raw)
+	}
+	if !strings.Contains(resp.Message, "热重载失败") {
+		t.Fatalf("响应 message 应说明热重载失败，实际 %q", resp.Message)
+	}
+	if !strings.Contains(resp.Message, "boom: reload query failed") {
+		t.Fatalf("响应 message 应带底层错误，实际 %q", resp.Message)
+	}
+	if logs.FilterMessage("路由热重载失败").Len() == 0 {
+		t.Fatalf("热重载失败必须记录日志，实际日志: %v", logs.All())
+	}
+}
+
+// 已知缺陷（见交付报告）：Delete 不检查 RowsAffected，
 // 删除不存在的记录也返回 200 success。正确行为应为 404。
 func TestDeleteMissingRowReturnsOK(t *testing.T) {
 	tests := []struct {

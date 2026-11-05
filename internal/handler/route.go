@@ -1,23 +1,39 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/ZebraOps/ZebraGateway/internal/model"
 	"github.com/ZebraOps/ZebraGateway/internal/router"
 	"github.com/ZebraOps/ZebraGateway/internal/types"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 // RouteHandler 提供服务路由和白名单的 CRUD 管理接口。
 type RouteHandler struct {
 	manager *router.Manager
+	logger  *zap.Logger
 }
 
 // NewRouteHandler 创建 RouteHandler。
 func NewRouteHandler(m *router.Manager) *RouteHandler {
-	return &RouteHandler{manager: m}
+	return &RouteHandler{manager: m, logger: m.Logger()}
+}
+
+// reload 触发路由热重载。
+// 热重载失败意味着本次写操作没有在网关生效，必须记日志并让调用方决定响应，
+// 不能写成 `_ = h.manager.Reload()` 把错误吞掉。
+func (h *RouteHandler) reload() error {
+	if err := h.manager.Reload(); err != nil {
+		h.logger.Error("路由热重载失败", zap.Error(err))
+		return err
+	}
+	return nil
 }
 
 // ─── Service Routes ────────────────────────────────────────────────────────────
@@ -86,7 +102,10 @@ func (h *RouteHandler) CreateRoute(c *gin.Context) {
 		types.Error(c, http.StatusInternalServerError, 500, err.Error())
 		return
 	}
-	_ = h.manager.Reload()
+	if err := h.reload(); err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, "路由已创建，但热重载失败: "+err.Error())
+		return
+	}
 	types.Success(c, route)
 }
 
@@ -112,7 +131,14 @@ func (h *RouteHandler) UpdateRoute(c *gin.Context) {
 	}
 	var route model.ServiceRoute
 	if err := h.manager.DB().First(&route, id).Error; err != nil {
-		types.Error(c, http.StatusNotFound, 404, "路由不存在")
+		// 只有「记录不存在」才是 404。连接断开、超时、权限不足等 DB 故障
+		// 一律暴露成 5xx，否则故障被伪装成「路由不存在」，排查时完全看不出问题。
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			types.Error(c, http.StatusNotFound, 404, "路由不存在")
+			return
+		}
+		h.logger.Error("查询服务路由失败", zap.Int("id", id), zap.Error(err))
+		types.Error(c, http.StatusInternalServerError, 500, err.Error())
 		return
 	}
 	var input updateRouteInput
@@ -137,8 +163,35 @@ func (h *RouteHandler) UpdateRoute(c *gin.Context) {
 		types.Error(c, http.StatusInternalServerError, 500, err.Error())
 		return
 	}
-	_ = h.manager.Reload()
+	// Updates(map) 不会回填 route 结构体（gorm 只在 map 更新时写库），
+	// 不回填就返回会把更新前的旧值吐给调用方。
+	applyRouteUpdates(&route, updates)
+	if err := h.reload(); err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, "路由已更新，但热重载失败: "+err.Error())
+		return
+	}
 	types.Success(c, route)
+}
+
+// applyRouteUpdates 把 Updates(map) 实际写入的值回填到结构体，
+// 保证响应体就是本次写库的内容（UpdatedAt 由 gorm 用应用时钟写入，这里同步刷新）。
+func applyRouteUpdates(route *model.ServiceRoute, updates map[string]any) {
+	if v, ok := updates["prefix"].(string); ok {
+		route.Prefix = v
+	}
+	if v, ok := updates["target"].(string); ok {
+		route.Target = v
+	}
+	if v, ok := updates["rewrite"].(string); ok {
+		route.Rewrite = v
+	}
+	if v, ok := updates["description"].(string); ok {
+		route.Description = v
+	}
+	if v, ok := updates["enabled"].(bool); ok {
+		route.Enabled = v
+	}
+	route.UpdatedAt = time.Now()
 }
 
 // DeleteRoute godoc
@@ -162,7 +215,10 @@ func (h *RouteHandler) DeleteRoute(c *gin.Context) {
 		types.Error(c, http.StatusInternalServerError, 500, err.Error())
 		return
 	}
-	_ = h.manager.Reload()
+	if err := h.reload(); err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, "路由已删除，但热重载失败: "+err.Error())
+		return
+	}
 	types.Success(c, nil)
 }
 
@@ -206,7 +262,10 @@ func (h *RouteHandler) setEnabled(c *gin.Context, enabled bool) {
 		types.Error(c, http.StatusInternalServerError, 500, err.Error())
 		return
 	}
-	_ = h.manager.Reload()
+	if err := h.reload(); err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, "路由状态已变更，但热重载失败: "+err.Error())
+		return
+	}
 	types.Success(c, nil)
 }
 
@@ -283,7 +342,10 @@ func (h *RouteHandler) CreateWhitelist(c *gin.Context) {
 		types.Error(c, http.StatusInternalServerError, 500, err.Error())
 		return
 	}
-	_ = h.manager.Reload()
+	if err := h.reload(); err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, "白名单已创建，但热重载失败: "+err.Error())
+		return
+	}
 	types.Success(c, item)
 }
 
@@ -308,7 +370,10 @@ func (h *RouteHandler) DeleteWhitelist(c *gin.Context) {
 		types.Error(c, http.StatusInternalServerError, 500, err.Error())
 		return
 	}
-	_ = h.manager.Reload()
+	if err := h.reload(); err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, "白名单已删除，但热重载失败: "+err.Error())
+		return
+	}
 	types.Success(c, nil)
 }
 
