@@ -188,8 +188,14 @@ func routeDeleteCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("无效的路由 ID: %s", args[0])
 			}
-			if err := db.Delete(&model.ServiceRoute{}, id).Error; err != nil {
-				return err
+			result := db.Delete(&model.ServiceRoute{}, id)
+			if result.Error != nil {
+				return result.Error
+			}
+			// 同 handler：gorm 删除不存在的记录不报错，只影响 0 行；
+			// 不检查 RowsAffected 会对着不存在的 id 打印「已删除」。
+			if result.RowsAffected == 0 {
+				return fmt.Errorf("路由 %d 不存在", id)
 			}
 			fmt.Printf("路由 %d 已删除\n", id)
 			return nil
@@ -220,8 +226,14 @@ func setRouteEnabled(idStr string, enabled bool) error {
 	if err != nil {
 		return fmt.Errorf("无效的路由 ID: %s", idStr)
 	}
-	if err := db.Model(&model.ServiceRoute{}).Where("id = ?", id).Update("enabled", enabled).Error; err != nil {
-		return err
+	result := db.Model(&model.ServiceRoute{}).Where("id = ?", id).Update("enabled", enabled)
+	if result.Error != nil {
+		return result.Error
+	}
+	// 同 handler：WHERE 未命中时 Update 不报错、只影响 0 行，
+	// 不检查就会对着不存在的 id 打印「已启用/已禁用」。
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("路由 %d 不存在", id)
 	}
 	state := "启用"
 	if !enabled {
@@ -301,8 +313,13 @@ func whitelistDeleteCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("无效的白名单 ID: %s", args[0])
 			}
-			if err := db.Delete(&model.WhitelistRoute{}, id).Error; err != nil {
-				return err
+			result := db.Delete(&model.WhitelistRoute{}, id)
+			if result.Error != nil {
+				return result.Error
+			}
+			// 同上：0 行说明该 id 不存在，不能打印「已删除」。
+			if result.RowsAffected == 0 {
+				return fmt.Errorf("白名单 %d 不存在", id)
 			}
 			fmt.Printf("白名单 %d 已删除\n", id)
 			return nil

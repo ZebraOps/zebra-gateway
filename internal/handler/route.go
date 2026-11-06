@@ -238,6 +238,7 @@ func (h *RouteHandler) DeleteRoute(c *gin.Context) {
 // @Param        id  path      int              true  "路由 ID"
 // @Success      200 {object}  types.Response        "操作成功"
 // @Failure      400 {object}  types.Response        "ID 无效"
+// @Failure      404 {object}  types.Response        "路由不存在"
 // @Failure      500 {object}  types.Response        "服务器错误"
 // @Router       /admin/routes/{id}/enable [post]
 func (h *RouteHandler) EnableRoute(c *gin.Context) {
@@ -253,6 +254,7 @@ func (h *RouteHandler) EnableRoute(c *gin.Context) {
 // @Param        id  path      int              true  "路由 ID"
 // @Success      200 {object}  types.Response        "操作成功"
 // @Failure      400 {object}  types.Response        "ID 无效"
+// @Failure      404 {object}  types.Response        "路由不存在"
 // @Failure      500 {object}  types.Response        "服务器错误"
 // @Router       /admin/routes/{id}/disable [post]
 func (h *RouteHandler) DisableRoute(c *gin.Context) {
@@ -265,8 +267,17 @@ func (h *RouteHandler) setEnabled(c *gin.Context, enabled bool) {
 		types.Error(c, http.StatusBadRequest, 400, "无效的路由 ID")
 		return
 	}
-	if err := h.manager.DB().Model(&model.ServiceRoute{}).Where("id = ?", id).Update("enabled", enabled).Error; err != nil {
-		types.Error(c, http.StatusInternalServerError, 500, err.Error())
+	result := h.manager.DB().Model(&model.ServiceRoute{}).Where("id = ?", id).Update("enabled", enabled)
+	if result.Error != nil {
+		types.Error(c, http.StatusInternalServerError, 500, result.Error.Error())
+		return
+	}
+	// 与 DeleteRoute 同理：WHERE 没命中任何行时 gorm 只返回影响 0 行、不报错，
+	// 不检查 RowsAffected 就会把「给不存在的路由改状态」伪装成 success。
+	// 本项目固定跑 PostgreSQL，UPDATE 汇报的是匹配并写入的行数（即使值未变也计 1 行），
+	// 所以 0 行只可能意味着该 id 不存在。
+	if result.RowsAffected == 0 {
+		types.Error(c, http.StatusNotFound, 404, "路由不存在")
 		return
 	}
 	if err := h.reload(); err != nil {

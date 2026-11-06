@@ -302,6 +302,16 @@ func TestRouteHandlerErrorMapping(t *testing.T) {
 			mode: fakeModeError, wantStatus: 500, wantCode: 500, wantMsg: "boom",
 		},
 		{
+			// W8：给不存在的路由改启用状态时，gorm 的 Update 只影响 0 行、不报错；
+			// 只看 Error 会把「改了个不存在的路由」伪装成 success。
+			name: "EnableRoute 路由不存在 → 404", method: "POST", path: "/admin/routes/12345/enable",
+			mode: fakeModeZeroAffected, wantStatus: 404, wantCode: 404, wantMsg: "路由不存在",
+		},
+		{
+			name: "DisableRoute 路由不存在 → 404", method: "POST", path: "/admin/routes/12345/disable",
+			mode: fakeModeZeroAffected, wantStatus: 404, wantCode: 404, wantMsg: "路由不存在",
+		},
+		{
 			// gorm 的「记录不存在」是「查询成功但 0 行」，由 gorm 转成 ErrRecordNotFound；
 			// fakeModeEmpty 正是这种情形。
 			name: "UpdateRoute 路由不存在 → 404", method: "PUT", path: "/admin/routes/1", body: `{}`,
@@ -347,6 +357,7 @@ func TestRouteHandlerSuccessMapping(t *testing.T) {
 		{name: "ReloadRoutes 成功", method: "POST", path: "/admin/routes/reload", wantFields: []string{"message"}},
 		{name: "DeleteRoute 成功", method: "DELETE", path: "/admin/routes/999"},
 		{name: "DeleteWhitelist 成功", method: "DELETE", path: "/admin/whitelists/999"},
+		{name: "EnableRoute 成功", method: "POST", path: "/admin/routes/1/enable"},
 		{name: "DisableRoute 成功", method: "POST", path: "/admin/routes/1/disable"},
 	}
 	for _, tc := range tests {
@@ -495,6 +506,35 @@ func TestDeleteMissingRowReturnsNotFound(t *testing.T) {
 			}
 			if !strings.Contains(resp.Message, tc.wantMsg) {
 				t.Fatalf("响应 message = %q, want 包含 %q", resp.Message, tc.wantMsg)
+			}
+			if strings.Contains(raw, `"success"`) {
+				t.Fatalf("不应返回 success: %s", raw)
+			}
+		})
+	}
+}
+
+// W8：启用/停用不存在的路由时，gorm 的 Update 只影响 0 行且不报错；
+// 只看 Error 会把「改了个不存在的路由」伪装成 200 success，必须映射成 404。
+func TestSetEnabledMissingRowReturnsNotFound(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+	}{
+		{"EnableRoute", "/admin/routes/12345/enable"},
+		{"DisableRoute", "/admin/routes/12345/disable"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			engine, setMode := newTestServer(t)
+			setMode(fakeModeZeroAffected)
+
+			status, resp, raw := call(t, engine, "POST", tc.path, "")
+			if status != http.StatusNotFound || resp.Code != 404 {
+				t.Fatalf("路由不存在应返回 404，实际 status=%d code=%d body=%s", status, resp.Code, raw)
+			}
+			if !strings.Contains(resp.Message, "路由不存在") {
+				t.Fatalf("响应 message = %q, want 包含 路由不存在", resp.Message)
 			}
 			if strings.Contains(raw, `"success"`) {
 				t.Fatalf("不应返回 success: %s", raw)
