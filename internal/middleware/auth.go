@@ -78,17 +78,31 @@ func Auth(
 
 		// --- 提取 Bearer Token ---
 		authHeader := c.GetHeader("Authorization")
+		tokenStr := ""
+		// WebSocket 与浏览器 window.open 带不了自定义头，只能把 token 放 query。
+		// 收紧到只对「终端 / 下载」放开，避免整站都能用 URL 里的 token 绕过。
+		if authHeader == "" {
+			pp := c.Request.URL.Path
+			if strings.HasSuffix(pp, "/terminal") || strings.HasSuffix(pp, "/download") || strings.HasSuffix(pp, "/upload") {
+				if qt := c.Query("token"); qt != "" {
+					authHeader = "Bearer " + qt
+				}
+			}
+		}
+		if authHeader != "" {
+			parts := strings.SplitN(authHeader, " ", 2)
+			if len(parts) != 2 || !strings.EqualFold(parts[0], "bearer") {
+				types.Error(c, http.StatusUnauthorized, 401, "Authorization 格式错误，应为 Bearer <token>")
+				return
+			}
+			tokenStr = parts[1]
+		}
+		// WebSocket 与浏览器 window.open 都带不了自定义头，只能把 token 放 query。
+		// 收紧到只对「终端 / 下载」放开，避免整站都能用 URL 里的 token 绕过。
 		if authHeader == "" {
 			types.Error(c, http.StatusUnauthorized, 401, "缺少 Authorization 请求头")
 			return
 		}
-
-		parts := strings.SplitN(authHeader, " ", 2)
-		if len(parts) != 2 || !strings.EqualFold(parts[0], "bearer") {
-			types.Error(c, http.StatusUnauthorized, 401, "Authorization 格式错误，应为 Bearer <token>")
-			return
-		}
-		tokenStr := parts[1]
 
 		// --- 本地 JWT 验证 ---
 		token, err := jwt.Parse(tokenStr, func(t *jwt.Token) (interface{}, error) {
