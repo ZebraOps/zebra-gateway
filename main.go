@@ -185,10 +185,17 @@ func main() {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	// CORS：内置默认（本地开发）+ 配置里的 app.AllowOrigins（内网穿透 / 正式域名）
+	// 浏览器对「非 GET」请求一律带 Origin（同源也带），不在白名单里 gin-cors 会直接 403。
+	// 之前只写了 4120（vite dev），走边缘 18080 的写操作（保存模板、调 HPA、扩容…）全部 403，
+	// 但 GET 不带 Origin 所以看不出来——这类问题特别容易误判成「后端接口坏了」。
 	allowOrigins := []string{
 		"http://127.0.0.1:4120",
 		"http://localhost:4120",
 		"http://192.168.3.15:4120",
+		"http://127.0.0.1:18080",
+		"http://localhost:18080",
+		"http://192.168.3.15:18080",
+		"https://zebra.zops.org.cn",
 	}
 	allowOrigins = append(allowOrigins, cfg.AllowOrigins...)
 	r.Use(cors.New(cors.Config{
