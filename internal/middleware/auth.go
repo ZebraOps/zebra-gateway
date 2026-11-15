@@ -148,6 +148,18 @@ func Auth(
 		}
 
 		// --- 权限校验 ---
+		// 自助接口放行：/rbac/users/me/* 只作用于 token 里的 sub，不存在越权。
+		// 它们本来就不该要求「功能点授权」——否则普通用户连自己密码都改不了
+		// （实测：非管理员改密码直接 403，因为 functions 表里没这条 URI）。
+		if isSelfService(path) {
+			c.Request.Header.Set("X-User-Id", userID)
+			c.Request.Header.Set("X-User-Name", authData.UserName)
+			c.Set(string(types.ContextUserID), userID)
+			c.Set(string(types.ContextUserName), authData.UserName)
+			c.Next()
+			return
+		}
+
 		if !authData.Permissions.All {
 			// 直接使用原始请求路径与功能 URI 比对
 			// （功能 URI 存储为网关路径，如 /rbac/groups，无需重写）
@@ -248,4 +260,12 @@ func matchPathParams(pattern, path string) bool {
 		return false
 	}
 	return true
+}
+
+// isSelfService 判断是不是「操作自己」的接口。
+//
+// 只放行 /rbac/users/me/ 前缀：这些 handler 一律用 token 里的当前用户，
+// 客户端传什么 id 都不认，因此不需要功能点授权也不会越权。
+func isSelfService(path string) bool {
+	return strings.HasPrefix(path, "/rbac/users/me/")
 }
