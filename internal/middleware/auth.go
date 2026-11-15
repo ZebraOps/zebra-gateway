@@ -3,6 +3,7 @@ package middleware
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/ZebraOps/ZebraGateway/internal/rbac"
@@ -154,6 +155,7 @@ func Auth(
 		if isSelfService(path) {
 			c.Request.Header.Set("X-User-Id", userID)
 			c.Request.Header.Set("X-User-Name", authData.UserName)
+			setProjectScope(c, authData)
 			c.Set(string(types.ContextUserID), userID)
 			c.Set(string(types.ContextUserName), authData.UserName)
 			c.Next()
@@ -177,6 +179,7 @@ func Auth(
 		// --- 注入用户信息到请求头（供上游服务使用） ---
 		c.Request.Header.Set("X-User-Id", userID)
 		c.Request.Header.Set("X-User-Name", authData.UserName)
+		setProjectScope(c, authData)
 
 		// 同时写入 gin Context，方便本地 handler 直接读取
 		c.Set(string(types.ContextUserID), userID)
@@ -268,4 +271,21 @@ func matchPathParams(pattern, path string) bool {
 // 客户端传什么 id 都不认，因此不需要功能点授权也不会越权。
 func isSelfService(path string) bool {
 	return strings.HasPrefix(path, "/rbac/users/me/")
+}
+
+// setProjectScope 把「这个人能看哪些项目」传给下游。
+//
+// 上游服务（CICD）据此过滤项目列表；不传 header 等于不限（老客户端/直连内部端口），
+// 所以只有「明确受限」时才写，避免把自己锁在门外。
+func setProjectScope(c *gin.Context, data *types.RBACAuthData) {
+	if data.Projects.All {
+		c.Request.Header.Set("X-Allowed-Repos", "*")
+		return
+	}
+	ids := make([]string, 0, len(data.Projects.Data))
+	for _, id := range data.Projects.Data {
+		ids = append(ids, strconv.Itoa(id))
+	}
+	// 空集合也要传一个空串：表示「一个项目都没有」，不能省略 header
+	c.Request.Header.Set("X-Allowed-Repos", strings.Join(ids, ","))
 }

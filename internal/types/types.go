@@ -19,6 +19,12 @@ type RBACFunction struct {
 	URI    string `json:"uri"`
 }
 
+// RBACProjects 项目级授权：All=true 表示不限（管理员），否则只允许 Data 里的 repo_id
+type RBACProjects struct {
+	All  bool  `json:"all"`
+	Data []int `json:"data"`
+}
+
 // RBACPermissions 权限信息
 type RBACPermissions struct {
 	All        bool            `json:"all"`
@@ -48,6 +54,8 @@ type RBACAuthData struct {
 	Roles       RBACRoles       `json:"roles"`
 	Menus       RBACMenus       `json:"menus"`
 	Permissions RBACPermissions `json:"permissions"`
+	// Projects 是权限之外的顶层字段（RBAC 侧和 menus/roles 平级）
+	Projects RBACProjects `json:"projects"`
 }
 
 // RBACAuthResponse RBAC 接口外层响应
