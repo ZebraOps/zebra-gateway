@@ -25,6 +25,12 @@ type RBACProjects struct {
 	Data []int `json:"data"`
 }
 
+// RBACCollections 知识库集合授权：All=true 表示不限，否则只用 Data 里的 collection_id
+type RBACCollections struct {
+	All  bool  `json:"all"`
+	Data []int `json:"data"`
+}
+
 // RBACPermissions 权限信息
 type RBACPermissions struct {
 	All        bool            `json:"all"`
@@ -56,6 +62,7 @@ type RBACAuthData struct {
 	Permissions RBACPermissions `json:"permissions"`
 	// Projects 是权限之外的顶层字段（RBAC 侧和 menus/roles 平级）
 	Projects RBACProjects `json:"projects"`
+	Collections RBACCollections `json:"collections"`
 }
 
 // RBACAuthResponse RBAC 接口外层响应

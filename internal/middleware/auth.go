@@ -156,6 +156,8 @@ func Auth(
 			c.Request.Header.Set("X-User-Id", userID)
 			c.Request.Header.Set("X-User-Name", authData.UserName)
 			setProjectScope(c, authData)
+		setCollectionScope(c, authData)
+			setCollectionScope(c, authData)
 			c.Set(string(types.ContextUserID), userID)
 			c.Set(string(types.ContextUserName), authData.UserName)
 			c.Next()
@@ -180,6 +182,7 @@ func Auth(
 		c.Request.Header.Set("X-User-Id", userID)
 		c.Request.Header.Set("X-User-Name", authData.UserName)
 		setProjectScope(c, authData)
+		setCollectionScope(c, authData)
 
 		// 同时写入 gin Context，方便本地 handler 直接读取
 		c.Set(string(types.ContextUserID), userID)
@@ -288,4 +291,20 @@ func setProjectScope(c *gin.Context, data *types.RBACAuthData) {
 	}
 	// 空集合也要传一个空串：表示「一个项目都没有」，不能省略 header
 	c.Request.Header.Set("X-Allowed-Repos", strings.Join(ids, ","))
+}
+
+// setCollectionScope 把「这个人能看哪些知识库集合」传给 RAG。
+//
+// 与 setProjectScope 同一套语义：All → "*"；受限 → 逗号分隔；空集合传空串（一个都没有）。
+// header 缺失视为不限（内部直连/健康检查）。
+func setCollectionScope(c *gin.Context, data *types.RBACAuthData) {
+	if data.Collections.All {
+		c.Request.Header.Set("X-Allowed-Collections", "*")
+		return
+	}
+	ids := make([]string, 0, len(data.Collections.Data))
+	for _, id := range data.Collections.Data {
+		ids = append(ids, strconv.Itoa(id))
+	}
+	c.Request.Header.Set("X-Allowed-Collections", strings.Join(ids, ","))
 }
