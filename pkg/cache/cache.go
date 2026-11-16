@@ -40,6 +40,15 @@ func (a *AuthCache) Get(userID string) (*types.RBACAuthData, bool) {
 	return data, ok
 }
 
+// FlushAll 清空全部用户权限缓存。
+//
+// 为什么不做「按用户精确失效」：RBAC 改一个角色的功能点时，影响的是「所有持有该角色的用户」，
+// 让 RBAC 侧反查用户列表既不实时也容易漏（用户还可能通过岗位/组织间接获得角色）。
+// 权限缓存的条目数等于「活跃用户数」，全清一次代价可以忽略，而漏清的代价是「改了权限不生效」。
+func (a *AuthCache) FlushAll() {
+	a.c.Flush()
+}
+
 // Delete 主动删除用户权限缓存（如用户角色变更时调用）
 func (a *AuthCache) Delete(userID string) {
 	a.c.Delete(cacheKey(userID))

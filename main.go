@@ -181,6 +181,13 @@ func main() {
 		})
 	}
 
+	// 内部接口：RBAC 改完权限后主动清缓存，走白名单（不带用户 JWT），
+	// 由 X-Internal-Token 校验——不放进白名单的话它自己就会被权限拦住，永远调不通。
+	whitelist = append(whitelist, middleware.WhitelistEntry{
+		Method: "POST",
+		Path:   "/__internal/purge-auth-cache",
+	})
+
 	// --- 初始化 Gin ---
 	r := gin.New()
 	r.Use(gin.Recovery())
@@ -214,6 +221,18 @@ func main() {
 
 	// --- 网关自身接口 ---
 	r.GET("/health", api.Health)
+
+	// 内部接口：清权限缓存（RBAC 在权限/角色/项目授权变更后调用）
+	r.POST("/__internal/purge-auth-cache", func(c *gin.Context) {
+		expect := os.Getenv("ZEBRA_INTERNAL_TOKEN")
+		if expect == "" || c.GetHeader("X-Internal-Token") != expect {
+			c.JSON(401, gin.H{"code": 401, "message": "internal token 无效"})
+			return
+		}
+		authCache.FlushAll()
+		logger.Info("权限缓存已按 RBAC 请求清空")
+		c.JSON(200, gin.H{"code": 0, "message": "ok"})
+	})
 
 	// --- 管理接口（路由和白名单 CRUD） ---
 	rh := handler.NewRouteHandler(routeManager)
