@@ -27,6 +27,10 @@ type AccessLog struct {
 	HitPrefix string `gorm:"size:255" json:"hit_prefix"`
 	// Upstream 实际转发到的目标服务地址，排查「到底打到了哪台机器」用
 	Upstream string `gorm:"size:255" json:"upstream"`
+	// AuthNote 认证相关信息。目前只放「未鉴权请求里声称的身份」：
+	// 登录请求在鉴权之前，拿不到可信的 username；直接写进 username 等于允许
+	// 任何人伪造别人的名字进审计，所以单独放一列，格式 login_attempt:<声称的用户名>。
+	AuthNote string `gorm:"size:128" json:"auth_note"`
 	// Bytes 响应体字节数
 	Bytes int64 `gorm:"not null;default:0" json:"bytes"`
 }

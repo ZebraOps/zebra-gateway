@@ -1,8 +1,11 @@
 package middleware
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +43,27 @@ func RequestLogger(logger *zap.Logger, rec *audit.Writer, routes func() []model.
 		// （/rbac/roles → /api/roles），改写之后再读，审计里记的就是上游路径，
 		// 「谁调了哪个对外接口」就答不出来了。
 		origPath := c.Request.URL.Path
+
+		// 登录失败的审计价值最高（爆破、误操作），但登录发生在鉴权之前，
+		// 上下文里没有可信用户。这里**只**对登录路径取一个字段名，
+		// 绝不记其它请求的 body（那里面是口令和 token）。
+		authNote := ""
+		if strings.HasSuffix(origPath, "/login/access-token") {
+			// 不能用 c.GetRawData()：它读完之后不一定把 body 还回去，
+			// 反向代理接着转发就会变成 ContentLength>0 但 Body 长度 0，
+			// 表现是登录接口 502（proxy error: ContentLength=45 with Body length 0）。
+			// 必须自己读完再塞回一个等价 reader。
+			body, readErr := io.ReadAll(c.Request.Body)
+			c.Request.Body = io.NopCloser(bytes.NewReader(body))
+			if readErr == nil && len(body) > 0 {
+				var probe struct {
+					Username string `json:"username"`
+				}
+				if json.Unmarshal(body, &probe) == nil && probe.Username != "" {
+					authNote = "login_attempt:" + truncate(probe.Username, 100)
+				}
+			}
+		}
 
 		c.Header("X-Request-Id", rid)
 		c.Request.Header.Set("X-Request-Id", rid)
@@ -95,6 +119,7 @@ func RequestLogger(logger *zap.Logger, rec *audit.Writer, routes func() []model.
 			IP:        c.ClientIP(),
 			UserAgent: truncate(c.Request.UserAgent(), 500),
 			TraceID:   rid,
+			AuthNote:  authNote,
 			HitPrefix: prefix,
 			Upstream:  target,
 			Bytes:     int64(c.Writer.Size()),

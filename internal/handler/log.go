@@ -269,10 +269,12 @@ func (h *LogHandler) Summary(c *gin.Context) {
 // @Produce      json
 // @Router       /admin/logs/retention [get]
 func (h *LogHandler) Retention(c *gin.Context) {
+	// 字段名必须和 SQL 别名对得上（min_ts → MinTs）。之前写成 Min/Max，
+	// GORM Scan 时不报错、只是留空——查出来「有 144 行但没有时间范围」，很难发现。
 	type span struct {
-		Rows int64      `json:"rows"`
-		Min  *time.Time `json:"min_ts"`
-		Max  *time.Time `json:"max_ts"`
+		Rows  int64      `json:"rows"`
+		MinTs *time.Time `json:"min_ts"`
+		MaxTs *time.Time `json:"max_ts"`
 	}
 	var s span
 	if err := h.db.Model(&model.AccessLog{}).
@@ -281,9 +283,9 @@ func (h *LogHandler) Retention(c *gin.Context) {
 		return
 	}
 	types.Success(c, gin.H{
-		"rows": s.Rows,
-		"min_ts": s.Min,
-		"max_ts": s.Max,
+		"rows":      s.Rows,
+		"min_ts":    s.MinTs,
+		"max_ts":    s.MaxTs,
 		"keep_days": keepDays(),
 	})
 }
