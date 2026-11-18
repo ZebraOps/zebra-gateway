@@ -1,0 +1,298 @@
+package handler
+
+import (
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ZebraOps/ZebraGateway/internal/model"
+	"github.com/ZebraOps/ZebraGateway/internal/types"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+// LogHandler 网关访问日志查询（平台审计用）。
+//
+// 两张审计表的分工要分清，否则做出来会被问「跟操作审计有什么区别」：
+//   - `/cicd/api/audit-logs`：业务动作（谁发布了什么、重启了哪个 Pod）
+//   - 这里 `/admin/logs`：请求级（谁调了哪个接口、状态码、耗时、IP），
+//     包含被权限拦下的 403 —— 业务审计表里是看不到这类请求的
+type LogHandler struct {
+	db *gorm.DB
+}
+
+// NewLogHandler 创建 LogHandler
+func NewLogHandler(db *gorm.DB) *LogHandler { return &LogHandler{db: db} }
+
+func parseTime(v string) (time.Time, bool) {
+	if v == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, v, time.Local); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// List godoc
+// @Summary      查询网关访问日志
+// @Description  按时间范围、用户、路径、方法、状态码、耗时过滤，分页返回。默认查最近 24 小时
+// @Tags         admin
+// @Security     BearerAuth
+// @Produce      json
+// @Param        from         query  string  false  "起始时间（RFC3339 或 2006-01-02 15:04:05）"
+// @Param        to           query  string  false  "结束时间"
+// @Param        username     query  string  false  "用户名（模糊）"
+// @Param        method       query  string  false  "HTTP 方法"
+// @Param        path         query  string  false  "路径（模糊）"
+// @Param        keyword      query  string  false  "关键字（同时查 path 与 query）"
+// @Param        status       query  int     false  "精确状态码"
+// @Param        status_class query  string  false  "状态码段：2xx/3xx/4xx/5xx"
+// @Param        only_error   query  bool    false  "只看异常（status >= 400）"
+// @Param        trace_id     query  string  false  "链路 ID（精确）"
+// @Param        min_latency  query  int     false  "最小耗时（毫秒）"
+// @Param        page         query  int     false  "页码，从 1 开始"
+// @Param        size         query  int     false  "每页条数，默认 20，最大 200"
+// @Success      200  {object}  types.Response{data=logListResult}  "日志列表"
+// @Router       /admin/logs [get]
+func (h *LogHandler) List(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 || size > 200 {
+		size = 20
+	}
+
+	q := h.db.Model(&model.AccessLog{})
+
+	// 时间范围：默认最近 24 小时。不设上限会让「查全部」变成一次全表扫描，
+	// 审计场景真正需要的是「某个时间窗发生了什么」，不是「把库拖出来」。
+	to := time.Now()
+	if v, ok := parseTime(c.Query("to")); ok {
+		to = v
+	}
+	from := to.Add(-24 * time.Hour)
+	if v, ok := parseTime(c.Query("from")); ok {
+		from = v
+	}
+	q = q.Where("ts >= ? AND ts <= ?", from, to)
+
+	if v := c.Query("username"); v != "" {
+		q = q.Where("username ILIKE ?", "%"+v+"%")
+	}
+	if v := c.Query("method"); v != "" {
+		q = q.Where("method = ?", strings.ToUpper(v))
+	}
+	if v := c.Query("path"); v != "" {
+		q = q.Where("path ILIKE ?", "%"+v+"%")
+	}
+	if v := c.Query("keyword"); v != "" {
+		like := "%" + v + "%"
+		q = q.Where("(path ILIKE ? OR query ILIKE ?)", like, like)
+	}
+	if v := c.Query("status"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			q = q.Where("status = ?", n)
+		}
+	}
+	// 只看异常：日常查日志八成是为了找失败请求，给一个一键筛选比让人拼状态码段强
+	if c.Query("only_error") == "true" {
+		q = q.Where("status >= 400")
+	}
+	if v := c.Query("status_class"); v != "" {
+		if lo, hi, ok := statusRange(v); ok {
+			q = q.Where("status >= ? AND status <= ?", lo, hi)
+		}
+	}
+	if v := c.Query("trace_id"); v != "" {
+		q = q.Where("trace_id = ?", v)
+	}
+	if v := c.Query("min_latency"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			q = q.Where("latency_ms >= ?", n)
+		}
+	}
+
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, err.Error())
+		return
+	}
+
+	var records []model.AccessLog
+	if err := q.Order("ts DESC, id DESC").
+		Offset((page - 1) * size).Limit(size).
+		Find(&records).Error; err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, err.Error())
+		return
+	}
+
+	types.Success(c, gin.H{
+		"records": records,
+		"total":   total,
+		"page":    page,
+		"size":    size,
+		"from":    from.Format(time.RFC3339),
+		"to":      to.Format(time.RFC3339),
+	})
+}
+
+func statusRange(v string) (int, int, bool) {
+	switch strings.ToLower(v) {
+	case "2xx":
+		return 200, 299, true
+	case "3xx":
+		return 300, 399, true
+	case "4xx":
+		return 400, 499, true
+	case "5xx":
+		return 500, 599, true
+	}
+	return 0, 0, false
+}
+
+// Summary godoc
+// @Summary      访问日志统计
+// @Description  最近 N 小时的请求量、错误率、P95 耗时、Top 路径/用户、状态分布、按小时趋势
+// @Tags         admin
+// @Security     BearerAuth
+// @Produce      json
+// @Param        hours query int false "统计窗口（小时），默认 24，最大 720"
+// @Success      200  {object}  types.Response{data=logSummaryResult}  "统计结果"
+// @Router       /admin/logs/summary [get]
+func (h *LogHandler) Summary(c *gin.Context) {
+	hours, _ := strconv.Atoi(c.DefaultQuery("hours", "24"))
+	if hours < 1 || hours > 720 {
+		hours = 24
+	}
+	since := time.Now().Add(-time.Duration(hours) * time.Hour)
+
+	type totals struct {
+		Total    int64   `json:"total"`
+		Err4xx   int64   `json:"err_4xx"`
+		Err5xx   int64   `json:"err_5xx"`
+		P50      float64 `json:"p50_ms"`
+		P95      float64 `json:"p95_ms"`
+		MaxMS    int     `json:"max_ms"`
+		AvgMS    float64 `json:"avg_ms"`
+		Distinct int64   `json:"users"`
+	}
+	var t totals
+	if err := h.db.Model(&model.AccessLog{}).
+		Select(`count(*) AS total,
+		        count(*) FILTER (WHERE status BETWEEN 400 AND 499) AS err_4xx,
+		        count(*) FILTER (WHERE status >= 500) AS err_5xx,
+		        coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms), 0) AS p50,
+		        coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0) AS p95,
+		        coalesce(max(latency_ms), 0) AS max_ms,
+		        coalesce(avg(latency_ms), 0) AS avg_ms,
+		        count(DISTINCT nullif(username, '')) AS distinct`).
+		Where("ts >= ?", since).Scan(&t).Error; err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, err.Error())
+		return
+	}
+
+	type bucket struct {
+		Name  string `json:"name"`
+		Count int64  `json:"count"`
+		Errs  int64  `json:"errs"`
+		P95   float64 `json:"p95_ms"`
+	}
+	var topPaths []bucket
+	h.db.Model(&model.AccessLog{}).
+		Select(`method || ' ' || path AS name, count(*) AS count,
+		        count(*) FILTER (WHERE status >= 400) AS errs,
+		        coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0) AS p95`).
+		Where("ts >= ?", since).
+		Group("method, path").Order("count DESC").Limit(10).Scan(&topPaths)
+
+	var topUsers []bucket
+	h.db.Model(&model.AccessLog{}).
+		Select(`coalesce(nullif(username, ''), '(匿名)') AS name, count(*) AS count,
+		        count(*) FILTER (WHERE status >= 400) AS errs, 0 AS p95`).
+		Where("ts >= ?", since).
+		Group("1").Order("count DESC").Limit(10).Scan(&topUsers)
+
+	type statusRow struct {
+		Status int   `json:"status"`
+		Count  int64 `json:"count"`
+	}
+	var statuses []statusRow
+	h.db.Model(&model.AccessLog{}).
+		Select("status, count(*) AS count").
+		Where("ts >= ?", since).Group("status").Order("count DESC").Limit(12).Scan(&statuses)
+
+	type hourRow struct {
+		Hour  time.Time `json:"hour"`
+		Count int64     `json:"count"`
+		Errs  int64     `json:"errs"`
+	}
+	var hourly []hourRow
+	h.db.Model(&model.AccessLog{}).
+		Select(`date_trunc('hour', ts) AS hour, count(*) AS count,
+		        count(*) FILTER (WHERE status >= 400) AS errs`).
+		Where("ts >= ?", since).Group("1").Order("1").Scan(&hourly)
+
+	errRate := 0.0
+	if t.Total > 0 {
+		errRate = float64(t.Err4xx+t.Err5xx) / float64(t.Total)
+	}
+	types.Success(c, gin.H{
+		"hours":       hours,
+		"total":       t.Total,
+		"err_4xx":     t.Err4xx,
+		"err_5xx":     t.Err5xx,
+		"error_rate":  errRate,
+		"p50_ms":      t.P50,
+		"p95_ms":      t.P95,
+		"max_ms":      t.MaxMS,
+		"avg_ms":      t.AvgMS,
+		"users":       t.Distinct,
+		"top_paths":   topPaths,
+		"top_users":   topUsers,
+		"statuses":    statuses,
+		"hourly":      hourly,
+	})
+}
+
+// Retention godoc
+// @Summary      访问日志保留策略
+// @Description  返回当前保留天数与表内最早/最新时间、总行数
+// @Tags         admin
+// @Security     BearerAuth
+// @Produce      json
+// @Router       /admin/logs/retention [get]
+func (h *LogHandler) Retention(c *gin.Context) {
+	type span struct {
+		Rows int64      `json:"rows"`
+		Min  *time.Time `json:"min_ts"`
+		Max  *time.Time `json:"max_ts"`
+	}
+	var s span
+	if err := h.db.Model(&model.AccessLog{}).
+		Select("count(*) AS rows, min(ts) AS min_ts, max(ts) AS max_ts").Scan(&s).Error; err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, err.Error())
+		return
+	}
+	types.Success(c, gin.H{
+		"rows": s.Rows,
+		"min_ts": s.Min,
+		"max_ts": s.Max,
+		"keep_days": keepDays(),
+	})
+}
+
+func keepDays() int {
+	if v := strings.TrimSpace(os.Getenv("ZEBRA_ACCESS_LOG_KEEP_DAYS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return 30
+}

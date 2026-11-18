@@ -1,15 +1,18 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/ZebraOps/ZebraGateway/config"
 	"github.com/ZebraOps/ZebraGateway/internal/api"
+	"github.com/ZebraOps/ZebraGateway/internal/audit"
 	"github.com/ZebraOps/ZebraGateway/internal/handler"
 	"github.com/ZebraOps/ZebraGateway/internal/middleware"
 	"github.com/ZebraOps/ZebraGateway/internal/model"
@@ -136,6 +139,14 @@ func main() {
 	// 若数据库为空，自动将 YAML 配置中的静态路由和白名单导入数据库
 	seedFromConfig(db, cfg, logger)
 
+	// 访问日志：异步写库，请求路径上只做一次 channel 发送。
+	// 队列长度与批量大小走环境变量，默认 4096 / 200。
+	accessLog := audit.New(db, logger, envInt("ZEBRA_ACCESS_LOG_BUFFER", 4096),
+		envInt("ZEBRA_ACCESS_LOG_BATCH", 200), time.Second)
+	defer accessLog.Close(5 * time.Second)
+	keepDays := envInt("ZEBRA_ACCESS_LOG_KEEP_DAYS", 30)
+	audit.StartRetention(context.Background(), db, logger, keepDays)
+
 	routeManager, err := router.New(db, logger)
 	if err != nil {
 		logger.Fatal("初始化路由管理器失败", zap.Error(err))
@@ -213,7 +224,7 @@ func main() {
 		AllowCredentials: false,
 		MaxAge: 12 * time.Hour,
 	}))
-	r.Use(middleware.RequestLogger(logger))
+	r.Use(middleware.RequestLogger(logger, accessLog, routeManager.AllRoutes))
 	r.Use(middleware.Auth(cfg.JWTSecret, rbacClient, authCache, whitelist, logger, routeManager, routeManager))
 
 	// --- Swagger UI（静态白名单内，无需鉴权） ---
@@ -246,6 +257,14 @@ func main() {
 		routes.DELETE("/:id", rh.DeleteRoute)
 		routes.POST("/:id/enable", rh.EnableRoute)
 		routes.POST("/:id/disable", rh.DisableRoute)
+
+		// 访问日志查询（平台审计）。注册在 /admin 组下，
+		// 权限走 RBAC 功能点（uri = /admin/logs*），和路由管理同一套校验。
+		lh := handler.NewLogHandler(db)
+		logs := admin.Group("/logs")
+		logs.GET("", lh.List)
+		logs.GET("/summary", lh.Summary)
+		logs.GET("/retention", lh.Retention)
 
 		wl := admin.Group("/whitelists")
 		wl.GET("", rh.ListWhitelists)
@@ -375,4 +394,15 @@ func seedFromConfig(db *gorm.DB, cfg *config.Config, logger *zap.Logger) {
 		}
 		logger.Info("已将 YAML 白名单导入数据库", zap.Int("count", len(cfg.Whitelist)))
 	}
+}
+
+// envInt 读整型环境变量，缺省或非法时用默认值。
+// 放在 main 里而不是各 handler 里：只有启动参数才需要它。
+func envInt(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
 }

@@ -551,3 +551,39 @@ POST /rag/query  →  http://host.docker.internal:4124/api/query
 
 容器访问宿主回环用 `host.docker.internal`，不必让宿主服务绑 `0.0.0.0`。
 改完 `docker restart zebra-gateway`（或在 `/route` 页面触发重载）即生效。
+
+---
+
+## 访问日志 / 平台审计（2026-11-18）
+
+每次请求落 `gateway_access_log` 表，用于回答「谁在什么时候调了哪个接口、结果如何」。
+查询接口 `GET /admin/logs`（列表）、`/admin/logs/summary`（统计）、`/admin/logs/retention`（保留情况），
+前端在 **基础设施 → 全局日志**（`/infra/logs`）。
+
+| 列 | 说明 |
+|---|---|
+| `ts` `user_id` `username` | 谁、什么时候（未登录请求 username 为空） |
+| `method` `path` `query` | 调了什么。**path 是客户端原始路径**，不是 rewrite 之后的上游路径 |
+| `status` `latency_ms` `bytes` | 结果与耗时 |
+| `ip` `user_agent` | 来源 |
+| `trace_id` | 网关生成并透传 `X-Request-Id`，可串后端与 AI 工具调用 |
+| `hit_prefix` `upstream` | 命中了哪条路由、转发到哪台机器 |
+
+三个刻意的取舍：
+
+1. **不记请求体**。里面有口令、token、配置内容；要查「改了什么」请看业务方审计。
+2. **异步写库**：请求路径上只做一次 channel 发送，满了就丢并计数（`dropped`），
+   不让审计拖慢业务。丢日志会告警，不会静默。
+3. **不记 OPTIONS / `/health` / `/swagger` / `/admin/logs` 自身**。这几类占了量的大头，
+   写进去只会把真正的线索淹掉；查日志本身更不能产生日志。
+
+保留策略与容量（启动参数，改完重启容器）：
+
+```bash
+ZEBRA_ACCESS_LOG_KEEP_DAYS=30    # 保留天数，每天清理一次，分批删（默认 30）
+ZEBRA_ACCESS_LOG_BUFFER=4096     # 内存队列长度
+ZEBRA_ACCESS_LOG_BATCH=200       # 单批写库行数
+```
+
+> 和 `ZebraCICD` 的 `/cicd/api/audit-logs`（操作审计）互补：那张表记**业务动作**
+> （发布了什么、重启了哪个 Pod），这张表记**请求**——被权限拦下的 403 只在这里能看到。

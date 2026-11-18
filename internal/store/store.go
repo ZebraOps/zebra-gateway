@@ -16,7 +16,8 @@ func New(dsn string) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := db.AutoMigrate(&model.ServiceRoute{}, &model.WhitelistRoute{}); err != nil {
+	// AccessLog 是新加的审计表，AutoMigrate 会建表并补索引（表不存在时零成本）
+	if err := db.AutoMigrate(&model.ServiceRoute{}, &model.WhitelistRoute{}, &model.AccessLog{}); err != nil {
 		return nil, err
 	}
 	return db, nil

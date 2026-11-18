@@ -1,30 +1,67 @@
 package middleware
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/ZebraOps/ZebraGateway/internal/audit"
+	"github.com/ZebraOps/ZebraGateway/internal/model"
+	"github.com/ZebraOps/ZebraGateway/internal/types"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
 
-// RequestLogger 请求日志中间件，记录每次请求的方法、路径、状态码、耗时等信息
-func RequestLogger(logger *zap.Logger) gin.HandlerFunc {
+// RequestLogger 请求日志中间件。
+//
+// 两个输出，各管一件事：
+//  1. zap 文件日志 —— 排障时看进程在干什么（保留原行为，加了 trace_id）
+//  2. gateway_access_log 表 —— 平台审计：「谁在什么时候调了哪个接口、结果如何」
+//
+// 为什么必须落库而不是只写文件：文件日志在容器里、按大小轮转、跨机器搜不了。
+// 审计要回答的是「上周三 10 点谁删了这个配置」，只有能按用户/时间/路径检索才答得了。
+// 注意：**不记请求体**（里面是口令和 token），要查改了什么请看业务方自己的审计表。
+//
+// 跳过的路径：健康检查、swagger、内部接口、OPTIONS 预检。
+// 这几类占了请求量的大头，写进去只会把真正的审计线索淹掉。
+func RequestLogger(logger *zap.Logger, rec *audit.Writer, routes func() []model.ServiceRoute) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
+
+		// 网关自己生成链路 ID 并透传给后端：网关日志、后端日志、AI 工具调用 trace
+		// 靠这一个字段就能串起来。上游已经带了就沿用（跨网关更省事）。
+		rid := strings.TrimSpace(c.GetHeader("X-Request-Id"))
+		if rid == "" {
+			rid = newTraceID()
+		}
+		// 必须在 c.Next() 之前取路径：反向代理会改写 c.Request.URL.Path
+		// （/rbac/roles → /api/roles），改写之后再读，审计里记的就是上游路径，
+		// 「谁调了哪个对外接口」就答不出来了。
+		origPath := c.Request.URL.Path
+
+		c.Header("X-Request-Id", rid)
+		c.Request.Header.Set("X-Request-Id", rid)
+		c.Set("traceID", rid)
 
 		c.Next()
 
 		status := c.Writer.Status()
+		latency := time.Since(start)
+		method := c.Request.Method
+		path := origPath
+
 		fields := []zap.Field{
 			zap.Int("status", status),
-			zap.String("method", c.Request.Method),
-			zap.String("path", c.Request.URL.Path),
+			zap.String("method", method),
+			zap.String("path", path),
 			zap.String("query", c.Request.URL.RawQuery),
 			zap.String("ip", c.ClientIP()),
 			zap.String("user_agent", c.Request.UserAgent()),
-			zap.Duration("duration", time.Since(start)),
+			zap.Duration("duration", latency),
+			zap.String("trace_id", rid),
 		}
-
 		if errMsg := c.Errors.ByType(gin.ErrorTypePrivate).String(); errMsg != "" {
 			fields = append(fields, zap.String("error", errMsg))
 		}
@@ -37,5 +74,100 @@ func RequestLogger(logger *zap.Logger) gin.HandlerFunc {
 		default:
 			logger.Info("请求处理完成", fields...)
 		}
+
+		if rec == nil || skipAudit(method, path) {
+			return
+		}
+
+		uid, _ := c.Get(string(types.ContextUserID))
+		uname, _ := c.Get(string(types.ContextUserName))
+		prefix, target := matchRoute(origPath, routes)
+
+		rec.Record(model.AccessLog{
+			Ts:        start,
+			UserID:    toStr(uid),
+			Username:  toStr(uname),
+			Method:    method,
+			Path:      path,
+			Query:     c.Request.URL.RawQuery,
+			Status:    status,
+			LatencyMS: int(latency.Milliseconds()),
+			IP:        c.ClientIP(),
+			UserAgent: truncate(c.Request.UserAgent(), 500),
+			TraceID:   rid,
+			HitPrefix: prefix,
+			Upstream:  target,
+			Bytes:     int64(c.Writer.Size()),
+		})
 	}
+}
+
+// skipAudit 这些请求不记审计：量大且没有审计价值
+func skipAudit(method, path string) bool {
+	if method == "OPTIONS" {
+		return true
+	}
+	switch {
+	case path == "/health", path == "/favicon.ico":
+		return true
+	case strings.HasPrefix(path, "/swagger"):
+		return true
+	case strings.HasPrefix(path, "/__internal"):
+		return true
+	case strings.HasPrefix(path, "/admin/logs"): // 审计查询自身，避免「看日志产生日志」滚雪球
+		return true
+	}
+	return false
+}
+
+// matchRoute 找命中的服务路由（最长前缀），用于审计里回答「到底打到了哪台机器」
+func matchRoute(path string, routes func() []model.ServiceRoute) (string, string) {
+	if routes == nil {
+		return "", ""
+	}
+	var best model.ServiceRoute
+	for _, r := range routes() {
+		if r.Prefix == "" || !strings.HasPrefix(path, r.Prefix) {
+			continue
+		}
+		if len(r.Prefix) > len(best.Prefix) {
+			best = r
+		}
+	}
+	if best.Prefix == "" {
+		return "", ""
+	}
+	return best.Prefix, best.Target
+}
+
+func toStr(v interface{}) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case float64:
+		return strconv.FormatInt(int64(x), 10)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case int:
+		return strconv.Itoa(x)
+	default:
+		return ""
+	}
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+func newTraceID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "req-fallback"
+	}
+	return hex.EncodeToString(b[:])
 }
