@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"encoding/csv"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
@@ -60,28 +62,13 @@ func parseTime(v string) (time.Time, bool) {
 // @Param        size         query  int     false  "每页条数，默认 20，最大 200"
 // @Success      200  {object}  types.Response{data=logListResult}  "日志列表"
 // @Router       /admin/logs [get]
-func (h *LogHandler) List(c *gin.Context) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
-	if page < 1 {
-		page = 1
-	}
-	if size < 1 || size > 200 {
-		size = 20
-	}
-
+// buildQuery 把列表与导出共用的筛选条件收在一处。
+//
+// 为什么必须共用：导出和列表如果各写一份筛选，用户「筛出来 37 条、导出来 400 条」
+// 会以为导出坏了——而这种不一致只有人工比对才发现。
+func (h *LogHandler) buildQuery(c *gin.Context) *gorm.DB {
 	q := h.db.Model(&model.AccessLog{})
-
-	// 时间范围：默认最近 24 小时。不设上限会让「查全部」变成一次全表扫描，
-	// 审计场景真正需要的是「某个时间窗发生了什么」，不是「把库拖出来」。
-	to := time.Now()
-	if v, ok := parseTime(c.Query("to")); ok {
-		to = v
-	}
-	from := to.Add(-24 * time.Hour)
-	if v, ok := parseTime(c.Query("from")); ok {
-		from = v
-	}
+	from, to := logWindow(c)
 	q = q.Where("ts >= ? AND ts <= ?", from, to)
 
 	if v := c.Query("username"); v != "" {
@@ -119,7 +106,88 @@ func (h *LogHandler) List(c *gin.Context) {
 			q = q.Where("latency_ms >= ?", n)
 		}
 	}
+	return q
+}
 
+// Export 导出 CSV（取证用）。
+//
+// 三条约束：
+//  1. 行数上限 EXPORT_LIMIT，避免一条 curl 把库拖成几百万行；
+//  2. 导出内容与列表**同一套筛选**（共用 buildQuery），否则两个口径迟早不一致；
+//  3. 请求体是网关脱敏后的内容，导出文件里要带一行说明——拿到文件的人
+//     不该以为这就是原始请求体。
+//
+// 为什么用 CSV 而不是 xlsx：值班机器上不一定装了 Excel 组件，CSV 用 pandas/awk 都能开，
+// 还能直接 grep 关键字。
+func (h *LogHandler) Export(c *gin.Context) {
+	const exportLimit = 100000
+
+	var total int64
+	if err := h.buildQuery(c).Count(&total).Error; err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, err.Error())
+		return
+	}
+	if total > exportLimit {
+		types.Error(c, http.StatusBadRequest, 400,
+			fmt.Sprintf("匹配 %d 条，超过单次导出上限 %d 条；请缩小时间范围或加筛选条件", total, exportLimit))
+		return
+	}
+
+	var rows []model.AccessLog
+	if err := h.buildQuery(c).Order("ts DESC, id DESC").Limit(exportLimit).Find(&rows).Error; err != nil {
+		types.Error(c, http.StatusInternalServerError, 500, err.Error())
+		return
+	}
+
+	filename := "gateway-logs-" + time.Now().Format("20060102-150405") + ".csv"
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", "attachment; filename=\""+filename+"\"")
+	// Excel 打开 UTF-8 CSV 会串码，BOM 是最省事的修法
+	// 用字节字面量而不是字符串转义：写成 "ï»¿" 时一旦被某层再编码一次，
+	// 文件开头就会变成「ï»¿」三个可见字符（Excel 照样串码）。
+	if _, err := c.Writer.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+		return
+	}
+	w := csv.NewWriter(c.Writer)
+	defer w.Flush()
+	_ = w.Write([]string{"时间", "用户", "状态码", "方法", "路径", "耗时ms", "响应字节", "IP",
+		"trace_id", "鉴权说明", "请求体（网关已脱敏）"})
+	for _, r := range rows {
+		_ = w.Write([]string{
+			r.Ts.Format("2006-01-02 15:04:05"), r.Username, strconv.Itoa(r.Status), r.Method,
+			r.Path, strconv.Itoa(r.LatencyMS), strconv.FormatInt(r.Bytes, 10), r.IP,
+			r.TraceID, r.AuthNote, r.RequestBody,
+		})
+	}
+}
+
+// logWindow 时间窗：默认最近 24 小时。不设上限会让「查全部」变成一次全表扫描，
+// 审计场景真正需要的是「某个时间窗发生了什么」，不是「把库拖出来」。
+func logWindow(c *gin.Context) (time.Time, time.Time) {
+	to := time.Now()
+	if v, ok := parseTime(c.Query("to")); ok {
+		to = v
+	}
+	from := to.Add(-24 * time.Hour)
+	if v, ok := parseTime(c.Query("from")); ok {
+		from = v
+	}
+	return from, to
+}
+
+func (h *LogHandler) List(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 || size > 200 {
+		size = 20
+	}
+
+	q := h.buildQuery(c)
+
+	logFrom, logTo := logWindow(c)
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		types.Error(c, http.StatusInternalServerError, 500, err.Error())
@@ -139,8 +207,8 @@ func (h *LogHandler) List(c *gin.Context) {
 		"total":   total,
 		"page":    page,
 		"size":    size,
-		"from":    from.Format(time.RFC3339),
-		"to":      to.Format(time.RFC3339),
+		"from":    logFrom.Format(time.RFC3339),
+		"to":      logTo.Format(time.RFC3339),
 	})
 }
 

@@ -270,6 +270,8 @@ func main() {
 		logs.GET("", lh.List)
 		logs.GET("/summary", lh.Summary)
 		logs.GET("/retention", lh.Retention)
+		// CSV 导出：取证用，与列表同一套筛选条件
+		logs.GET("/export", lh.Export)
 
 		wl := admin.Group("/whitelists")
 		wl.GET("", rh.ListWhitelists)

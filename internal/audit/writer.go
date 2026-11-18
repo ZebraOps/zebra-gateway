@@ -6,7 +6,13 @@
 package audit
 
 import (
+	"bufio"
+	"compress/gzip"
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -170,18 +176,123 @@ func isWriteMethod(m string) bool {
 //
 // 用分批删除：一次性 DELETE 几十万行会长时间持锁，把线上写入卡住。
 func Cleanup(ctx context.Context, db *gorm.DB, policy KeepPolicy) (int64, int64, error) {
+	return CleanupWithArchive(ctx, db, policy, "", nil)
+}
+
+// CleanupWithArchive 与 Cleanup 相同，但删除前先把要删的行压到 archiveDir。
+//
+// 为什么必须先归档再删：`DELETE` 是不可恢复的。超保留期的写操作记录（谁在什么时候改了配置）
+// 恰恰是最需要事后追溯的那部分，直接删等于把证据定期销毁。
+// 归档失败时**坚决不删**——宁可多占几天磁盘，也不要静默丢审计。
+//
+// 归档格式：JSONL + gzip，文件名带日期与分类（read / write），一行一条完整记录。
+// 不写 CSV：字段里可能有逗号和换行（请求体），CSV 需要转义，容易在事后解析时出错。
+func CleanupWithArchive(ctx context.Context, db *gorm.DB, policy KeepPolicy,
+	archiveDir string, logger *zap.Logger) (int64, int64, error) {
 	policy = policy.Normalize()
 	now := time.Now()
 
-	reads, err := deleteOlderThan(ctx, db, now.AddDate(0, 0, -policy.ReadDays), false)
+	reads, err := purge(ctx, db, now.AddDate(0, 0, -policy.ReadDays), false, archiveDir, logger)
 	if err != nil {
 		return reads, 0, err
 	}
-	writes, err := deleteOlderThan(ctx, db, now.AddDate(0, 0, -policy.WriteDays), true)
+	writes, err := purge(ctx, db, now.AddDate(0, 0, -policy.WriteDays), true, archiveDir, logger)
 	if err != nil {
 		return reads, writes, err
 	}
 	return reads, writes, nil
+}
+
+// purge 一批一批「先归档、再删除」
+func purge(ctx context.Context, db *gorm.DB, deadline time.Time, writes bool,
+	archiveDir string, logger *zap.Logger) (int64, error) {
+	if archiveDir == "" {
+		return deleteOlderThan(ctx, db, deadline, writes)
+	}
+	kind := "read"
+	if writes {
+		kind = "write"
+	}
+	var total int64
+	archived := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return total, ctx.Err()
+		default:
+		}
+		q := db.Model(&model.AccessLog{}).Where("ts < ?", deadline)
+		if writes {
+			q = q.Where("method NOT IN ('GET','HEAD')")
+		} else {
+			q = q.Where("method IN ('GET','HEAD')")
+		}
+		var rows []model.AccessLog
+		if err := q.Order("id").Limit(5000).Find(&rows).Error; err != nil {
+			return total, err
+		}
+		if len(rows) == 0 {
+			return total, nil
+		}
+		n, err := appendArchive(archiveDir, kind, rows)
+		archived += n
+		if err != nil {
+			if logger != nil {
+				logger.Error("归档失败，本轮不删除（宁可占磁盘也不丢审计）",
+					zap.String("kind", kind), zap.Error(err))
+			}
+			return total, err
+		}
+		ids := make([]uint64, 0, len(rows))
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		res := db.WithContext(ctx).Where("id IN ?", ids).Delete(&model.AccessLog{})
+		if res.Error != nil {
+			return total, res.Error
+		}
+		total += res.RowsAffected
+		if len(rows) < 5000 {
+			if logger != nil {
+				logger.Info("访问日志清理完成", zap.String("kind", kind),
+					zap.Int64("deleted", total), zap.Int("archived", archived))
+			}
+			return total, nil
+		}
+	}
+}
+
+// appendArchive 追加写一个 gzip JSONL 分片，返回写入行数
+func appendArchive(dir, kind string, rows []model.AccessLog) (int, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return 0, err
+	}
+	name := fmt.Sprintf("access-log-%s-%s.jsonl.gz", time.Now().Format("20060102-150405"), kind)
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	zw := gzip.NewWriter(f)
+	defer zw.Close()
+	w := bufio.NewWriter(zw)
+	enc := json.NewEncoder(w)
+	n := 0
+	for i := range rows {
+		if err := enc.Encode(&rows[i]); err != nil {
+			return n, err
+		}
+		n++
+	}
+	if err := w.Flush(); err != nil {
+		return n, err
+	}
+	if err := zw.Close(); err != nil {
+		return n, err
+	}
+	// 关文件也要显式检查：ENOSPC 往往在 close 才暴露，这时删库就是真的丢了
+	return n, f.Close()
 }
 
 // deleteOlderThan writes=true 删写请求，false 删读请求
@@ -213,6 +324,7 @@ func deleteOlderThan(ctx context.Context, db *gorm.DB, deadline time.Time, write
 
 // StartRetention 每天跑一次清理
 func StartRetention(ctx context.Context, db *gorm.DB, logger *zap.Logger, policy KeepPolicy) {
+	archiveDir := os.Getenv("ZEBRA_ACCESS_LOG_ARCHIVE_DIR")
 	policy = policy.Normalize()
 	go func() {
 		// 启动后先等 10 分钟，避免和开机的其它任务抢
@@ -223,7 +335,7 @@ func StartRetention(ctx context.Context, db *gorm.DB, logger *zap.Logger, policy
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				reads, writes, err := Cleanup(ctx, db, policy)
+				reads, writes, err := CleanupWithArchive(ctx, db, policy, archiveDir, logger)
 				if err != nil {
 					logger.Warn("访问日志过期清理失败", zap.Error(err),
 						zap.Int("read_days", policy.ReadDays), zap.Int("write_days", policy.WriteDays))
