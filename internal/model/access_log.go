@@ -27,6 +27,11 @@ type AccessLog struct {
 	HitPrefix string `gorm:"size:255" json:"hit_prefix"`
 	// Upstream 实际转发到的目标服务地址，排查「到底打到了哪台机器」用
 	Upstream string `gorm:"size:255" json:"upstream"`
+	// RequestBody 请求体（已按键名脱敏、截断到 8000 字符）。
+	// 「审计要能回答改了什么」需要它；所以脱敏是硬要求，不是可选优化。
+	RequestBody string `gorm:"type:text" json:"request_body"`
+	// RequestBodyBytes 原始请求体字节数（内容可能被截断，用这个看真实大小）
+	RequestBodyBytes int64 `gorm:"not null;default:0" json:"request_body_bytes"`
 	// AuthNote 认证相关信息。目前只放「未鉴权请求里声称的身份」：
 	// 登录请求在鉴权之前，拿不到可信的 username；直接写进 username 等于允许
 	// 任何人伪造别人的名字进审计，所以单独放一列，格式 login_attempt:<声称的用户名>。

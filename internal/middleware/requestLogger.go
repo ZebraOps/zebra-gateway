@@ -47,6 +47,8 @@ func RequestLogger(logger *zap.Logger, rec *audit.Writer, routes func() []model.
 		// 登录失败的审计价值最高（爆破、误操作），但登录发生在鉴权之前，
 		// 上下文里没有可信用户。这里**只**对登录路径取一个字段名，
 		// 绝不记其它请求的 body（那里面是口令和 token）。
+		bodyText, bodySize := audit.CaptureBody(c)
+
 		authNote := ""
 		if strings.HasSuffix(origPath, "/login/access-token") {
 			// 不能用 c.GetRawData()：它读完之后不一定把 body 还回去，
@@ -108,21 +110,23 @@ func RequestLogger(logger *zap.Logger, rec *audit.Writer, routes func() []model.
 		prefix, target := matchRoute(origPath, routes)
 
 		rec.Record(model.AccessLog{
-			Ts:        start,
-			UserID:    toStr(uid),
-			Username:  toStr(uname),
-			Method:    method,
-			Path:      path,
-			Query:     c.Request.URL.RawQuery,
-			Status:    status,
-			LatencyMS: int(latency.Milliseconds()),
-			IP:        c.ClientIP(),
-			UserAgent: truncate(c.Request.UserAgent(), 500),
-			TraceID:   rid,
-			AuthNote:  authNote,
-			HitPrefix: prefix,
-			Upstream:  target,
-			Bytes:     int64(c.Writer.Size()),
+			Ts:               start,
+			UserID:           toStr(uid),
+			Username:         toStr(uname),
+			Method:           method,
+			Path:             path,
+			Query:            audit.RedactQuery(c.Request.URL.RawQuery),
+			Status:           status,
+			LatencyMS:        int(latency.Milliseconds()),
+			IP:               c.ClientIP(),
+			UserAgent:        truncate(c.Request.UserAgent(), 500),
+			TraceID:          rid,
+			AuthNote:         authNote,
+			RequestBody:      bodyText,
+			RequestBodyBytes: bodySize,
+			HitPrefix:        prefix,
+			Upstream:         target,
+			Bytes:            int64(c.Writer.Size()),
 		})
 	}
 }
