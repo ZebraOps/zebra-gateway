@@ -174,15 +174,20 @@ func (h *LogHandler) Summary(c *gin.Context) {
 	}
 	since := time.Now().Add(-time.Duration(hours) * time.Hour)
 
+	// 每个字段都显式写 gorm column tag。
+	//
+	// 踩过的坑：Err4xx 依赖命名策略去匹配 SQL 别名 err_4xx，匹配不上时
+	// GORM Scan **不报错、只留零值**——于是「错误率」永远显示 0，
+	// 页面看着很正常，实际已经瞎了很久。显式 tag 是唯一能防住这件事的写法。
 	type totals struct {
-		Total    int64   `json:"total"`
-		Err4xx   int64   `json:"err_4xx"`
-		Err5xx   int64   `json:"err_5xx"`
-		P50      float64 `json:"p50_ms"`
-		P95      float64 `json:"p95_ms"`
-		MaxMS    int     `json:"max_ms"`
-		AvgMS    float64 `json:"avg_ms"`
-		Distinct int64   `json:"users"`
+		Total    int64   `json:"total" gorm:"column:total"`
+		Err4xx   int64   `json:"err_4xx" gorm:"column:err_4xx"`
+		Err5xx   int64   `json:"err_5xx" gorm:"column:err_5xx"`
+		P50      float64 `json:"p50_ms" gorm:"column:p50"`
+		P95      float64 `json:"p95_ms" gorm:"column:p95"`
+		MaxMS    int     `json:"max_ms" gorm:"column:max_ms"`
+		AvgMS    float64 `json:"avg_ms" gorm:"column:avg_ms"`
+		Distinct int64   `json:"users" gorm:"column:distinct"`
 	}
 	var t totals
 	if err := h.db.Model(&model.AccessLog{}).
@@ -200,10 +205,10 @@ func (h *LogHandler) Summary(c *gin.Context) {
 	}
 
 	type bucket struct {
-		Name  string  `json:"name"`
-		Count int64   `json:"count"`
-		Errs  int64   `json:"errs"`
-		P95   float64 `json:"p95_ms"`
+		Name  string  `json:"name" gorm:"column:name"`
+		Count int64   `json:"count" gorm:"column:count"`
+		Errs  int64   `json:"errs" gorm:"column:errs"`
+		P95   float64 `json:"p95_ms" gorm:"column:p95"`
 	}
 	var topPaths []bucket
 	h.db.Model(&model.AccessLog{}).
@@ -221,8 +226,8 @@ func (h *LogHandler) Summary(c *gin.Context) {
 		Group("1").Order("count DESC").Limit(10).Scan(&topUsers)
 
 	type statusRow struct {
-		Status int   `json:"status"`
-		Count  int64 `json:"count"`
+		Status int   `json:"status" gorm:"column:status"`
+		Count  int64 `json:"count" gorm:"column:count"`
 	}
 	var statuses []statusRow
 	h.db.Model(&model.AccessLog{}).
@@ -230,9 +235,9 @@ func (h *LogHandler) Summary(c *gin.Context) {
 		Where("ts >= ?", since).Group("status").Order("count DESC").Limit(12).Scan(&statuses)
 
 	type hourRow struct {
-		Hour  time.Time `json:"hour"`
-		Count int64     `json:"count"`
-		Errs  int64     `json:"errs"`
+		Hour  time.Time `json:"hour" gorm:"column:hour"`
+		Count int64     `json:"count" gorm:"column:count"`
+		Errs  int64     `json:"errs" gorm:"column:errs"`
 	}
 	var hourly []hourRow
 	h.db.Model(&model.AccessLog{}).

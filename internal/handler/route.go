@@ -146,18 +146,25 @@ func (h *RouteHandler) UpdateRoute(c *gin.Context) {
 		types.Error(c, http.StatusBadRequest, 400, err.Error())
 		return
 	}
-	updates := map[string]any{"rewrite": input.Rewrite}
-	if input.Prefix != "" {
-		updates["prefix"] = input.Prefix
+	updates := map[string]any{}
+	if input.Prefix != nil {
+		updates["prefix"] = *input.Prefix
 	}
-	if input.Target != "" {
-		updates["target"] = input.Target
+	if input.Target != nil {
+		updates["target"] = *input.Target
 	}
-	if input.Description != "" {
-		updates["description"] = input.Description
+	if input.Rewrite != nil {
+		updates["rewrite"] = *input.Rewrite
+	}
+	if input.Description != nil {
+		updates["description"] = *input.Description
 	}
 	if input.Enabled != nil {
 		updates["enabled"] = *input.Enabled
+	}
+	if len(updates) == 0 {
+		types.Error(c, http.StatusBadRequest, 400, "没有要更新的字段")
+		return
 	}
 	if err := h.manager.DB().Model(&route).Updates(updates).Error; err != nil {
 		types.Error(c, http.StatusInternalServerError, 500, err.Error())
@@ -442,16 +449,23 @@ type createRouteInput struct {
 }
 
 // updateRouteInput 更新服务路由请求体（所有字段均可选）
+// updateRouteInput 用指针区分「没传这个字段」和「传了空值」。
+//
+// 这里踩过一次真事故：Rewrite 原来是非指针 string，更新逻辑写的是
+//   updates := map[string]any{"rewrite": input.Rewrite}
+// 于是**任何**不带 rewrite 的 PUT 都会把 rewrite 覆盖成空串——
+// 改一条路由的描述，就顺手把 /rbac 的前缀改写清掉了，全站 RBAC 接口 404。
+// 现在的规则：没传的字段一律不动；要清空就必须显式传 ""。
 type updateRouteInput struct {
-	// Prefix 路径前缀（为空则不更新）
-	Prefix string `json:"prefix" example:"/rbac"`
-	// Target 目标地址（为空则不更新）
-	Target string `json:"target" example:"http://192.168.30.198:4122"`
-	// Rewrite 重写前缀
-	Rewrite string `json:"rewrite" example:""`
-	// Description 描述（为空则不更新）
-	Description string `json:"description" example:"ZebraRBAC 权限服务"`
-	// Enabled 启用状态
+	// Prefix 路径前缀（不传则不更新）
+	Prefix *string `json:"prefix" example:"/rbac"`
+	// Target 目标地址（不传则不更新）
+	Target *string `json:"target" example:"http://192.168.30.198:4122"`
+	// Rewrite 重写前缀（不传则不更新；显式传 "" 表示清空）
+	Rewrite *string `json:"rewrite" example:""`
+	// Description 描述（不传则不更新；显式传 "" 表示清空）
+	Description *string `json:"description" example:"ZebraRBAC 权限服务"`
+	// Enabled 启用状态（不传则不更新）
 	Enabled *bool `json:"enabled" example:"true"`
 }
 

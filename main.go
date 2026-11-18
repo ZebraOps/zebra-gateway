@@ -371,8 +371,11 @@ func getPortNumber(port string) int {
 // 这样首次启动时无需手动通过 CLI 配置路由。
 func seedFromConfig(db *gorm.DB, cfg *config.Config, logger *zap.Logger) {
 	var routeCount int64
-	db.Model(&model.ServiceRoute{}).Count(&routeCount)
-	if routeCount == 0 && len(cfg.Services) > 0 {
+	// 这里的错误必须处理：Count 失败会把 routeCount 当 0，于是每次启动都重复导入一份路由；
+	// Create 失败则「看起来导入了，其实库里没有」，排查时只能靠猜。
+	if err := db.Model(&model.ServiceRoute{}).Count(&routeCount).Error; err != nil {
+		logger.Error("统计已有服务路由失败，跳过 YAML 导入", zap.Error(err))
+	} else if routeCount == 0 && len(cfg.Services) > 0 {
 		for _, svc := range cfg.Services {
 			route := model.ServiceRoute{
 				Prefix:      svc.Prefix,
@@ -381,13 +384,17 @@ func seedFromConfig(db *gorm.DB, cfg *config.Config, logger *zap.Logger) {
 				Description: "从 YAML 配置自动导入",
 				Enabled:     true,
 			}
-			db.Create(&route)
+			if err := db.Create(&route).Error; err != nil {
+				logger.Error("导入服务路由失败", zap.String("prefix", route.Prefix), zap.Error(err))
+			}
 		}
 		logger.Info("已将 YAML 服务路由导入数据库", zap.Int("count", len(cfg.Services)))
 	}
 
 	var wlCount int64
-	db.Model(&model.WhitelistRoute{}).Count(&wlCount)
+	if err := db.Model(&model.WhitelistRoute{}).Count(&wlCount).Error; err != nil {
+		logger.Error("统计已有白名单失败，跳过 YAML 导入", zap.Error(err))
+	}
 	if wlCount == 0 && len(cfg.Whitelist) > 0 {
 		for _, w := range cfg.Whitelist {
 			item := model.WhitelistRoute{
@@ -395,7 +402,9 @@ func seedFromConfig(db *gorm.DB, cfg *config.Config, logger *zap.Logger) {
 				Path:        w.Path,
 				Description: "从 YAML 配置自动导入",
 			}
-			db.Create(&item)
+			if err := db.Create(&item).Error; err != nil {
+			logger.Error("导入白名单失败", zap.String("path", item.Path), zap.Error(err))
+		}
 		}
 		logger.Info("已将 YAML 白名单导入数据库", zap.Int("count", len(cfg.Whitelist)))
 	}
