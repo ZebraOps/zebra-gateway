@@ -43,7 +43,7 @@ func TestParseTimeAcceptsUIShapes(t *testing.T) {
 	}
 }
 
-func TestKeepDaysFromEnv(t *testing.T) {
+func TestEnvIntDefaultFromEnv(t *testing.T) {
 	old, had := os.LookupEnv("ZEBRA_ACCESS_LOG_KEEP_DAYS")
 	defer func() {
 		if had {
@@ -54,16 +54,16 @@ func TestKeepDaysFromEnv(t *testing.T) {
 	}()
 
 	os.Unsetenv("ZEBRA_ACCESS_LOG_KEEP_DAYS")
-	if got := keepDays(); got != 30 {
+	if got := envIntDefault("ZEBRA_ACCESS_LOG_KEEP_DAYS", 30); got != 30 {
 		t.Errorf("默认保留天数应为 30，got %d", got)
 	}
 	os.Setenv("ZEBRA_ACCESS_LOG_KEEP_DAYS", "7")
-	if got := keepDays(); got != 7 {
+	if got := envIntDefault("ZEBRA_ACCESS_LOG_KEEP_DAYS", 30); got != 7 {
 		t.Errorf("应读到环境变量 7，got %d", got)
 	}
 	// 非法值不能让保留策略变成 0 天（那会把日志全删了）
 	os.Setenv("ZEBRA_ACCESS_LOG_KEEP_DAYS", "abc")
-	if got := keepDays(); got != 30 {
+	if got := envIntDefault("ZEBRA_ACCESS_LOG_KEEP_DAYS", 30); got != 30 {
 		t.Errorf("非法值应回落到 30，got %d", got)
 	}
 }

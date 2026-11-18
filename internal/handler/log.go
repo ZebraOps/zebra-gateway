@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ZebraOps/ZebraGateway/internal/audit"
 	"github.com/ZebraOps/ZebraGateway/internal/model"
 	"github.com/ZebraOps/ZebraGateway/internal/types"
 	"github.com/gin-gonic/gin"
@@ -199,9 +200,9 @@ func (h *LogHandler) Summary(c *gin.Context) {
 	}
 
 	type bucket struct {
-		Name  string `json:"name"`
-		Count int64  `json:"count"`
-		Errs  int64  `json:"errs"`
+		Name  string  `json:"name"`
+		Count int64   `json:"count"`
+		Errs  int64   `json:"errs"`
 		P95   float64 `json:"p95_ms"`
 	}
 	var topPaths []bucket
@@ -244,20 +245,20 @@ func (h *LogHandler) Summary(c *gin.Context) {
 		errRate = float64(t.Err4xx+t.Err5xx) / float64(t.Total)
 	}
 	types.Success(c, gin.H{
-		"hours":       hours,
-		"total":       t.Total,
-		"err_4xx":     t.Err4xx,
-		"err_5xx":     t.Err5xx,
-		"error_rate":  errRate,
-		"p50_ms":      t.P50,
-		"p95_ms":      t.P95,
-		"max_ms":      t.MaxMS,
-		"avg_ms":      t.AvgMS,
-		"users":       t.Distinct,
-		"top_paths":   topPaths,
-		"top_users":   topUsers,
-		"statuses":    statuses,
-		"hourly":      hourly,
+		"hours":      hours,
+		"total":      t.Total,
+		"err_4xx":    t.Err4xx,
+		"err_5xx":    t.Err5xx,
+		"error_rate": errRate,
+		"p50_ms":     t.P50,
+		"p95_ms":     t.P95,
+		"max_ms":     t.MaxMS,
+		"avg_ms":     t.AvgMS,
+		"users":      t.Distinct,
+		"top_paths":  topPaths,
+		"top_users":  topUsers,
+		"statuses":   statuses,
+		"hourly":     hourly,
 	})
 }
 
@@ -282,19 +283,26 @@ func (h *LogHandler) Retention(c *gin.Context) {
 		types.Error(c, http.StatusInternalServerError, 500, err.Error())
 		return
 	}
+	// 分级保留：读请求短、写请求长
+	policy := audit.KeepPolicy{
+		ReadDays:  envIntDefault("ZEBRA_ACCESS_LOG_KEEP_DAYS", 30),
+		WriteDays: envIntDefault("ZEBRA_ACCESS_LOG_KEEP_DAYS_WRITE", 180),
+	}.Normalize()
 	types.Success(c, gin.H{
-		"rows":      s.Rows,
-		"min_ts":    s.MinTs,
-		"max_ts":    s.MaxTs,
-		"keep_days": keepDays(),
+		"rows":            s.Rows,
+		"min_ts":          s.MinTs,
+		"max_ts":          s.MaxTs,
+		"keep_days":       policy.ReadDays, // 兼容旧前端
+		"keep_days_read":  policy.ReadDays,
+		"keep_days_write": policy.WriteDays,
 	})
 }
 
-func keepDays() int {
-	if v := strings.TrimSpace(os.Getenv("ZEBRA_ACCESS_LOG_KEEP_DAYS")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
+func envIntDefault(key string, def int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			return n
 		}
 	}
-	return 30
+	return def
 }

@@ -144,8 +144,13 @@ func main() {
 	accessLog := audit.New(db, logger, envInt("ZEBRA_ACCESS_LOG_BUFFER", 4096),
 		envInt("ZEBRA_ACCESS_LOG_BATCH", 200), time.Second)
 	defer accessLog.Close(5 * time.Second)
-	keepDays := envInt("ZEBRA_ACCESS_LOG_KEEP_DAYS", 30)
-	audit.StartRetention(context.Background(), db, logger, keepDays)
+	// 分级保留：读请求短、写请求长（写操作才是审计要找的东西）
+	// 写操作的保留期短于读请求时会被 normalize 抬到相同值，避免「配置变更先消失」
+	keepPolicy := audit.KeepPolicy{
+		ReadDays:  envInt("ZEBRA_ACCESS_LOG_KEEP_DAYS", 30),
+		WriteDays: envInt("ZEBRA_ACCESS_LOG_KEEP_DAYS_WRITE", 180),
+	}
+	audit.StartRetention(context.Background(), db, logger, keepPolicy)
 
 	routeManager, err := router.New(db, logger)
 	if err != nil {

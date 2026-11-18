@@ -133,25 +133,74 @@ func (w *Writer) Close(timeout time.Duration) {
 	}
 }
 
-// Cleanup 删除超过 keepDays 的日志。返回删除行数。
+// KeepPolicy 保留策略：读请求短、写请求长。
+//
+// 为什么分级：审计价值集中在写操作——三个月后还要回答「这个配置谁改的」，
+// 但不需要知道三个月前谁点开了某个列表页。全量留 90 天的磁盘开销，
+// 分级后大约只有三分之一。
+type KeepPolicy struct {
+	ReadDays  int // GET/HEAD 等读请求保留天数
+	WriteDays int // POST/PUT/DELETE/PATCH 等写请求保留天数
+}
+
+// normalize 兜底：写操作的保留期不能短于读操作，否则就会出现
+// 「配置变更记录比浏览记录还早消失」——那正好把审计最需要的部分先删了。
+func (p KeepPolicy) Normalize() KeepPolicy {
+	if p.ReadDays <= 0 {
+		p.ReadDays = 30
+	}
+	if p.WriteDays <= 0 {
+		p.WriteDays = 180
+	}
+	if p.WriteDays < p.ReadDays {
+		p.WriteDays = p.ReadDays
+	}
+	return p
+}
+
+func isWriteMethod(m string) bool {
+	switch m {
+	case "POST", "PUT", "PATCH", "DELETE":
+		return true
+	}
+	return false
+}
+
+// Cleanup 按保留策略删过期日志。返回（删除的读请求行数，删除的写请求行数）。
 //
 // 用分批删除：一次性 DELETE 几十万行会长时间持锁，把线上写入卡住。
-func Cleanup(ctx context.Context, db *gorm.DB, keepDays int) (int64, error) {
-	if keepDays <= 0 {
-		keepDays = 30
+func Cleanup(ctx context.Context, db *gorm.DB, policy KeepPolicy) (int64, int64, error) {
+	policy = policy.Normalize()
+	now := time.Now()
+
+	reads, err := deleteOlderThan(ctx, db, now.AddDate(0, 0, -policy.ReadDays), false)
+	if err != nil {
+		return reads, 0, err
 	}
-	deadline := time.Now().Add(-time.Duration(keepDays) * 24 * time.Hour)
+	writes, err := deleteOlderThan(ctx, db, now.AddDate(0, 0, -policy.WriteDays), true)
+	if err != nil {
+		return reads, writes, err
+	}
+	return reads, writes, nil
+}
+
+// deleteOlderThan writes=true 删写请求，false 删读请求
+func deleteOlderThan(ctx context.Context, db *gorm.DB, deadline time.Time, writes bool) (int64, error) {
 	var total int64
+	cond := "method IN ('GET','HEAD')"
+	if writes {
+		cond = "method NOT IN ('GET','HEAD')"
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return total, ctx.Err()
 		default:
 		}
+		sub := db.Model(&model.AccessLog{}).Select("id").
+			Where("ts < ?", deadline).Where(cond).Limit(5000)
 		res := db.WithContext(ctx).
-			Where("id IN (?)", db.Model(&model.AccessLog{}).
-				Select("id").Where("ts < ?", deadline).Limit(5000)).
-			Delete(&model.AccessLog{})
+			Where("id IN (?)", sub).Delete(&model.AccessLog{})
 		if res.Error != nil {
 			return total, res.Error
 		}
@@ -163,10 +212,8 @@ func Cleanup(ctx context.Context, db *gorm.DB, keepDays int) (int64, error) {
 }
 
 // StartRetention 每天跑一次清理
-func StartRetention(ctx context.Context, db *gorm.DB, logger *zap.Logger, keepDays int) {
-	if keepDays <= 0 {
-		return
-	}
+func StartRetention(ctx context.Context, db *gorm.DB, logger *zap.Logger, policy KeepPolicy) {
+	policy = policy.Normalize()
 	go func() {
 		// 启动后先等 10 分钟，避免和开机的其它任务抢
 		timer := time.NewTimer(10 * time.Minute)
@@ -176,11 +223,14 @@ func StartRetention(ctx context.Context, db *gorm.DB, logger *zap.Logger, keepDa
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				n, err := Cleanup(ctx, db, keepDays)
+				reads, writes, err := Cleanup(ctx, db, policy)
 				if err != nil {
-					logger.Warn("访问日志过期清理失败", zap.Error(err))
-				} else if n > 0 {
-					logger.Info("访问日志过期清理完成", zap.Int64("deleted", n), zap.Int("keep_days", keepDays))
+					logger.Warn("访问日志过期清理失败", zap.Error(err),
+						zap.Int("read_days", policy.ReadDays), zap.Int("write_days", policy.WriteDays))
+				} else if reads > 0 || writes > 0 {
+					logger.Info("访问日志过期清理完成",
+						zap.Int64("deleted_reads", reads), zap.Int64("deleted_writes", writes),
+						zap.Int("read_days", policy.ReadDays), zap.Int("write_days", policy.WriteDays))
 				}
 				timer.Reset(24 * time.Hour)
 			}
