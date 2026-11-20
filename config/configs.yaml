@@ -26,6 +26,10 @@ services:
   - prefix: "/cicd"
     target: "http://127.0.0.1:4123"
     rewrite: ""
+  # ZebraAlert：告警接入/查询/推送（独立服务，4127）
+  - prefix: "/alert"
+    target: "http://127.0.0.1:4127"
+    rewrite: "/alert"
 
 # 白名单路由：不需要 JWT 认证即可访问
 # method 支持 * 通配符
@@ -37,6 +41,11 @@ whitelist:
     path: "/rbac/login/swagger-token"
   - method: "GET"
     path: "/health"
+  # 告警接入：Alertmanager/Zabbix 没有 JWT，靠 X-Alert-Token 校验（见 ZebraAlert 配置）
+  - method: "POST"
+    path: "/alert/api/ingest/*"
+  - method: "GET"
+    path: "/alert/health"
   # Swagger UI 及相关资源，无需鉴权
   - method: "GET"
     path: "/swagger/*"
