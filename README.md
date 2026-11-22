@@ -587,3 +587,18 @@ ZEBRA_ACCESS_LOG_BATCH=200       # 单批写库行数
 
 > 和 `ZebraCICD` 的 `/cicd/api/audit-logs`（操作审计）互补：那张表记**业务动作**
 > （发布了什么、重启了哪个 Pod），这张表记**请求**——被权限拦下的 403 只在这里能看到。
+
+## 新增下游（2026-11）
+
+网关除原有 rbac / cicd / infra / agent / rag 外，新增两条：
+
+| 前缀 | 目标 | 说明 |
+|---|---|---|
+| `/alert` | `http://host.docker.internal:4127` | ZebraAlert（告警接入 / 预案 / 映射） |
+| `/job` | `http://host.docker.internal:4128` | ZebraJob（任务调度 / 编排 / 审批） |
+
+两条都在 `config/configs.yaml` 的 `service_routes` 与数据库 `zebra_gateway.service_routes` 里各有一份，
+改完要等热重载（约 30–40 秒）。白名单同步加了 `/alert/health`。
+
+**CORS 白名单是硬编码的**（`main.go`：4120 / 18080 / zebra.zops.org.cn）。换了前端 dev 端口后
+所有 POST 会 403 且响应体为空，GET 却正常——看起来像权限问题，其实是 Origin 不在白名单。
