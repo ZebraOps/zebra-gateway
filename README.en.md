@@ -1,5 +1,7 @@
 # ZebraGateway
 
+> Part of [ZebraOps](https://github.com/ZebraOps/zebraops) — an AI-native intelligent operations platform.
+
 [中文](./README.md) | English
 
 🌐 A lightweight API gateway built with Go / Gin, integrating with ZebraRBAC for permission management. Performs JWT authentication and fine-grained permission validation at the gateway layer, and reverse-proxies legitimate requests to backend microservices. Supports **dynamic management of routes and whitelists** via PostgreSQL with hot-reload without restart. Provides management REST API and CLI tools.
@@ -456,6 +458,15 @@ PostgreSQL                   ← Shared database
 
 ---
 
+## Known limitations
+
+- **Routing has no management UI** — routes are managed through the REST API or the bundled CLI, which is unfriendly for day-to-day operations.
+- **No circuit breaking, rate limiting or retries**: if a backend is slow, everything behind the gateway is slow.
+- **CORS allow-list is maintained by hand.** A new origin that is forgotten produces a browser-side 403 with an empty body — easy to misread as an authentication failure.
+- **Permission cache has a window**: changes take effect after at most `CacheTTL` seconds (default 300).
+- **Route rewrites must be written as the prefix itself** (`/alert`, `/job`), not as a replacement path; a bare prefix produces `/alert/alert/api/...`.
+
 ## 📄 License
 
-[Apache-2.0](./LICENSE)
+[Apache-2.0](./LICENSE) and [NOTICE](./NOTICE)
+
