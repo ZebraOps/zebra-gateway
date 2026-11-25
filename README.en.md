@@ -335,7 +335,7 @@ Upstream services can directly read these headers to identify the caller, no nee
 
 ### Prerequisites
 
-- Go 1.20+
+- Go 1.24+
 - PostgreSQL instance (for route persistence), pre-create database `zebra_gateway`
 - ZebraRBAC running (default `:4122`)
 - `JWTSecret` must match ZebraRBAC `SECRET_KEY`
@@ -343,7 +343,6 @@ Upstream services can directly read these headers to identify the caller, no nee
 ### Local Development
 
 ```bash
-cd d:\Z\ZebraOps\ZebraGateway
 
 # Download dependencies
 go mod tidy
@@ -443,11 +442,9 @@ ZebraGateway (This Project)  ← Unified entry, auth & dynamic routing & functio
     ├──► ZebraCICD (Go)               ← CI/CD pipeline management
     └──► Other backend services        ← Business services
 
-ZebraDeployment              ← Docker Compose one-click deployment
-
 PostgreSQL                   ← Shared database
     ├── zebra_gateway db             ← ZebraGateway route config
-    └── zebra_rbac db                ← ZebraRBAC permission data (migrated from MySQL)
+    └── zebra_rbac db                ← ZebraRBAC permission data
 ```
 
 **Three-Level Permission Model**:
@@ -466,6 +463,41 @@ PostgreSQL                   ← Shared database
 - **Permission cache has a window**: changes take effect after at most `CacheTTL` seconds (default 300).
 - **Route rewrites must be written as the prefix itself** (`/alert`, `/job`), not as a replacement path; a bare prefix produces `/alert/alert/api/...`.
 
+
+
+## 🔗 Related Repositories
+
+The platform is split by repository, all hosted in the private ZebraOps GitLab group:
+
+| Repo | Role |
+|---|---|
+| [zebra-admin](https://gitlab.com/zebra-ops/zebra-admin) | Frontend console |
+| [zebra-gateway](https://gitlab.com/zebra-ops/zebra-gateway) | Gateway (auth + reverse proxy, this repo) |
+| [zebra-rbac](https://gitlab.com/zebra-ops/zebra-rbac) | Identity and permission centre |
+| [zebra-cicd](https://gitlab.com/zebra-ops/zebra-cicd) | Release / Kubernetes execution hub |
+| [zebra-rag](https://gitlab.com/zebra-ops/zebra-rag) | Knowledge base and retrieval |
+| [zebra-agent](https://gitlab.com/zebra-ops/zebra-agent) | AI layer: MCP tool surface + assistant |
+| [zebra-alert](https://gitlab.com/zebra-ops/zebraalert) | Alert intake and response |
+| [zebra-job](https://gitlab.com/zebra-ops/zebrajob) | Scheduler and orchestration |
+| [zebra-ops](https://gitlab.com/zebra-ops/zebraops) | Project front door + one-command demo stack |
+| [zebra-web](https://gitlab.com/zebra-ops/zebraweb) | Marketing site |
+
+## 🔐 Credentials & Configuration
+
+This repo **contains no real credentials**: sensitive fields in `config/configs.yaml` (`DatabaseURL`, `JWTSecret`, etc.) are blanked and injected via environment variables (prefix `ZEBRA_GW_APP_`).
+
+| Variable | Purpose |
+|---|---|
+| `ZEBRA_GW_APP_JWTSECRET` | JWT signing key, must match ZebraRBAC `SECRET_KEY` |
+| `ZEBRA_GW_APP_DATABASEURL` | PostgreSQL connection (`zebra_gateway` db: routes + access log) |
+| `ZEBRA_GW_APP_RBACURL` | ZebraRBAC service address |
+
+> Earlier commits may still contain legacy plaintext secrets. The repo is private, but rotating PG and JWT keys is recommended.
+
+## 📚 Documentation
+
+- Platform architecture, AI-native design, operations manual, roadmap: `ZebraAgent/docs/` (ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP)
+- Project front door and one-command demo stack: `../zebra-ops`
 ## 📄 License
 
 [Apache-2.0](./LICENSE) and [NOTICE](./NOTICE)

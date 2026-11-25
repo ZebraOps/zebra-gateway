@@ -18,7 +18,7 @@
 - 🔐 **JWT 认证 + RBAC 权限校验** — 网关层统一鉴权，上游服务无需关心认证逻辑
 - 🚀 **动态路由热更新** — PostgreSQL 持久化配置，30s 自动同步或 API 实时触发，无需重启
 - ⚡ **权限缓存** — 内存缓存用户权限（可配置 TTL），减少 RBAC 服务调用压力
-- 🎯 **路径前缀按分段边界匹配** — `/rbac` 只吃 `/rbac` 和 `/rbac/...`，不再吃掉 `/rbacx/users`（2026-11 修复）
+- 🎯 **路径前缀按分段边界匹配** — `/rbac` 只吃 `/rbac` 和 `/rbac/...`，不再吃掉 `/rbacx/users`
 - 🧭 **最长前缀优先** — 启动/热加载时按前缀长度排序，`/agent/api` 不会被 `/agent` 抢先匹配
 - 📋 **白名单机制** — 静态（YAML）+ 动态（DB）双层白名单，灵活配置免鉴权路径
 - 🔄 **反向代理** — 基于 Go 标准库 `httputil.ReverseProxy`，支持路径重写
@@ -352,7 +352,7 @@ zebra-gw whitelist delete 5
 
 ### 前置条件
 
-- Go 1.20+
+- Go 1.24+
 - PostgreSQL 实例（用于路由配置持久化），提前创建数据库 `zebra_gateway`
 - ZebraRBAC 已启动（默认 `:4122`）
 - `JWTSecret` 与 ZebraRBAC `SECRET_KEY` 保持一致
@@ -360,7 +360,6 @@ zebra-gw whitelist delete 5
 ### 本地开发
 
 ```bash
-cd d:\Z\ZebraOps\ZebraGateway
 
 # 下载依赖
 go mod tidy
@@ -460,11 +459,9 @@ ZebraGateway (本项目)        ← 统一入口，认证 & 动态路由 & 功�
     ├──► ZebraCICD (Go)               ← CI/CD 流水线管理
     └──► 其他后端服务                  ← 业务服务
 
-ZebraDeployment              ← Docker Compose 一键拉起上述所有服务
-
 PostgreSQL                   ← 共享数据库
     ├── zebra_gateway 库             ← ZebraGateway 路由配置
-    └── zebra_rbac 库                ← ZebraRBAC 权限数据（已从 MySQL 迁移）
+    └── zebra_rbac 库                ← ZebraRBAC 权限数据
 ```
 
 **三级权限模型**：
@@ -477,15 +474,11 @@ PostgreSQL                   ← 共享数据库
 
 ## 📄 License
 
-[Apache-2.0](./LICENSE)
+[Apache-2.0](./LICENSE)，署名见 [NOTICE](./NOTICE)。
 
 ## 🧪 测试与质量现状
 
-**无自动化测试**。当前验证靠三条真实链路：
-
-1. 正/负向鉴权：合法 token 200、无 token 401、越权 403。
-2. 路由热更新：改库 → 等一个 reload 周期 → 请求生效，不重启进程。
-3. CORS：`ZEBRA_GW_APP_ALLOWORIGINS` 里的来源能过，其他来源 403（空 body + `Vary: Origin`）。
+**Go 单元测试 88 个测试函数 / 17 个测试文件 / 10 个包**，`go test ./...` 全绿。覆盖正/负向鉴权、路由最长前缀匹配与热更新、白名单、权限缓存、访问日志异步写入等。另有三条真实链路验证：① 鉴权（200/401/403）；② 路由热更新（改库→reload 周期→生效，不重启）；③ CORS（白名单内来源通过、其他 403 空 body + `Vary: Origin`）。
 
 ## ⚠️ 已知限制
 
@@ -498,19 +491,15 @@ PostgreSQL                   ← 共享数据库
 
 ## 🔐 凭据与配置
 
-本仓库**不含任何真实凭据**：
-
-- `.env` / `deploy/local/stack.env` 已从版本库移除并加入 `.gitignore`，只保留 `.env.example` / `stack.env.example` 模板。
-- 配置文件（`config/configs.yaml`）中的 `DatabaseURL`、`JWTSecret`、`JenkinsPass`、`GitLabToken`、`redis.password` 等字段已清空，一律由环境变量注入。
-- 需要本地运行时：`cp .env.example .env` 后填自己的值。
+本仓库**不含真实凭据**：`config/configs.yaml` 中的 `DatabaseURL`、`JWTSecret` 等敏感字段已清空，由环境变量（前缀 `ZEBRA_GW_APP_`）注入。
 
 | 变量 | 用途 |
 |---|---|
-| `SECRET_KEY` / `ZEBRA_GW_APP_JWTSECRET` | JWT 签名密钥，RBAC 与 Gateway 必须一致 |
-| `PG_*` / `ZEBRA_APP_DATABASEURL` | PostgreSQL 连接 |
-| `ZEBRA_APP_JENKINSPASS`、`ZEBRA_APP_GITLABTOKEN` | 外部系统凭据 |
+| `ZEBRA_GW_APP_JWTSECRET` | JWT 签名密钥，必须与 ZebraRBAC `SECRET_KEY` 一致 |
+| `ZEBRA_GW_APP_DATABASEURL` | PostgreSQL 连接（`zebra_gateway` 库，存路由配置与访问日志） |
+| `ZEBRA_GW_APP_RBACURL` | ZebraRBAC 服务地址 |
 
-> 历史提交里可能仍残留早期明文口令。仓库为私有，但**建议轮换** Jenkins / GitLab / PG 口令，并把轮换后的值只放在本地 `.env`。
+> 历史提交里可能仍残留早期明文口令。仓库为私有，但建议轮换 PG 与 JWT 密钥。
 
 ## 🔗 相关仓库
 
@@ -518,23 +507,26 @@ PostgreSQL                   ← 共享数据库
 
 | 仓库 | 角色 |
 |---|---|
-| [ZebraAdmin](https://gitlab.com/zebra-ops/zebra-admin) | 前端控制台 |
-| [ZebraGateway](https://gitlab.com/zebra-ops/zebra-gateway) | API 网关（鉴权 + 反向代理） |
-| [ZebraRBAC](https://gitlab.com/zebra-ops/zebra-rbac) | 身份与权限中心 |
-| [ZebraCICD](https://gitlab.com/zebra-ops/zebra-cicd) | 发布 / K8s 执行中枢 |
-| [ZebraRAG](https://gitlab.com/zebra-ops/zebra-rag) | 知识库与检索 |
-| [ZebraAgent](https://gitlab.com/zebra-ops/zebra-agent) | AI 层：MCP 工具面 + 小马助手 |
+| [zebra-admin](https://gitlab.com/zebra-ops/zebra-admin) | 前端控制台 |
+| [zebra-gateway](https://gitlab.com/zebra-ops/zebra-gateway) | 网关（鉴权 + 反代，本仓库） |
+| [zebra-rbac](https://gitlab.com/zebra-ops/zebra-rbac) | 身份与权限中心 |
+| [zebra-cicd](https://gitlab.com/zebra-ops/zebra-cicd) | 发布 / K8s 执行中枢 |
+| [zebra-rag](https://gitlab.com/zebra-ops/zebra-rag) | 知识库与检索 |
+| [zebra-agent](https://gitlab.com/zebra-ops/zebra-agent) | AI 层：MCP 工具面 + 小马助手 |
+| [zebra-alert](https://gitlab.com/zebra-ops/zebraalert) | 告警接入与响应 |
+| [zebra-job](https://gitlab.com/zebra-ops/zebrajob) | 调度与编排 |
+| [zebra-ops](https://gitlab.com/zebra-ops/zebraops) | 项目门面 + 一键演示栈 |
+| [zebra-web](https://gitlab.com/zebra-ops/zebraweb) | 官网 |
 
 ## 📚 文档
 
-- 设计系统与前端规范：`DESIGN.md`
-- 平台总览、AI Native 改造记录、运维手册：Notion「ZebraOps」空间
-- 本机落地笔记（含踩坑记录）：Obsidian vault `NumaStudio/300_Engineering/zebra-ops/`
+- 平台架构、AI Native 设计、运维手册、路线图：`ZebraAgent/docs/`（ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP）
+- 项目门面与一键演示栈：`../zebra-ops`
 
 
 ---
 
-## 新增路由示例：把 RAG 接进来（2026-11）
+## 📌 路由示例：接入 RAG
 
 RAG 服务暴露的是 `/api/*`，网关对外用 `/rag/*`，靠 `rewrite` 做映射：
 
@@ -554,7 +546,7 @@ POST /rag/query  →  http://host.docker.internal:4124/api/query
 
 ---
 
-## 访问日志 / 平台审计（2026-11-18）
+## 📊 访问日志 / 平台审计
 
 每次请求落 `gateway_access_log` 表，用于回答「谁在什么时候调了哪个接口、结果如何」。
 查询接口 `GET /admin/logs`（列表）、`/admin/logs/summary`（统计）、`/admin/logs/retention`（保留情况），
@@ -588,7 +580,7 @@ ZEBRA_ACCESS_LOG_BATCH=200       # 单批写库行数
 > 和 `ZebraCICD` 的 `/cicd/api/audit-logs`（操作审计）互补：那张表记**业务动作**
 > （发布了什么、重启了哪个 Pod），这张表记**请求**——被权限拦下的 403 只在这里能看到。
 
-## 新增下游（2026-11）
+## 🔀 下游路由（alert / job）
 
 网关除原有 rbac / cicd / infra / agent / rag 外，新增两条：
 
