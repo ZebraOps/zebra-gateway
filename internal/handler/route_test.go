@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ZebraOps/ZebraGateway/internal/router"
+	"github.com/ZebraOps/zebra-gateway/internal/router"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"

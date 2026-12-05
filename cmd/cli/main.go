@@ -19,9 +19,9 @@ import (
 	"strconv"
 	"text/tabwriter"
 
-	"github.com/ZebraOps/ZebraGateway/config"
-	"github.com/ZebraOps/ZebraGateway/internal/model"
-	"github.com/ZebraOps/ZebraGateway/internal/store"
+	"github.com/ZebraOps/zebra-gateway/config"
+	"github.com/ZebraOps/zebra-gateway/internal/model"
+	"github.com/ZebraOps/zebra-gateway/internal/store"
 	"github.com/spf13/cobra"
 	"gorm.io/gorm"
 )

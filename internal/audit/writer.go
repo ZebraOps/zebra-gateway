@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ZebraOps/ZebraGateway/internal/model"
+	"github.com/ZebraOps/zebra-gateway/internal/model"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )

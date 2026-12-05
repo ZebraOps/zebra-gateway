@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ZebraOps/ZebraGateway/internal/types"
+	"github.com/ZebraOps/zebra-gateway/internal/types"
 	"github.com/spf13/viper"
 )
 

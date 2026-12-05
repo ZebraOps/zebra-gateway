@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ZebraOps/ZebraGateway/internal/types"
+	"github.com/ZebraOps/zebra-gateway/internal/types"
 )
 
 // Client ZebraRBAC HTTP 客户端

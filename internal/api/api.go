@@ -4,7 +4,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/ZebraOps/ZebraGateway/internal/types"
+	"github.com/ZebraOps/zebra-gateway/internal/types"
 	"github.com/gin-gonic/gin"
 )
 

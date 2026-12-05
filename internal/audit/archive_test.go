@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ZebraOps/ZebraGateway/internal/model"
+	"github.com/ZebraOps/zebra-gateway/internal/model"
 )
 
 // 归档必须真的写出可读文件：写不出来就删库，等于定期销毁审计。

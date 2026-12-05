@@ -6,7 +6,7 @@ import (
 
 	gocache "github.com/patrickmn/go-cache"
 
-	"github.com/ZebraOps/ZebraGateway/internal/types"
+	"github.com/ZebraOps/zebra-gateway/internal/types"
 )
 
 // AuthCache 用户权限缓存，基于 patrickmn/go-cache 实现内存缓存 + TTL

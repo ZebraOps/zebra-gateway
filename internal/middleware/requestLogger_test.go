@@ -3,7 +3,7 @@ package middleware
 import (
 	"testing"
 
-	"github.com/ZebraOps/ZebraGateway/internal/model"
+	"github.com/ZebraOps/zebra-gateway/internal/model"
 )
 
 func TestSkipAudit(t *testing.T) {

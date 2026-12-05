@@ -10,18 +10,18 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ZebraOps/ZebraGateway/config"
-	"github.com/ZebraOps/ZebraGateway/internal/api"
-	"github.com/ZebraOps/ZebraGateway/internal/audit"
-	"github.com/ZebraOps/ZebraGateway/internal/handler"
-	"github.com/ZebraOps/ZebraGateway/internal/middleware"
-	"github.com/ZebraOps/ZebraGateway/internal/model"
-	"github.com/ZebraOps/ZebraGateway/internal/rbac"
-	"github.com/ZebraOps/ZebraGateway/internal/router"
-	"github.com/ZebraOps/ZebraGateway/internal/store"
-	"github.com/ZebraOps/ZebraGateway/pkg/cache"
-	"github.com/ZebraOps/ZebraGateway/pkg/log"
-	nacosClient "github.com/ZebraOps/ZebraGateway/pkg/nacos"
+	"github.com/ZebraOps/zebra-gateway/config"
+	"github.com/ZebraOps/zebra-gateway/internal/api"
+	"github.com/ZebraOps/zebra-gateway/internal/audit"
+	"github.com/ZebraOps/zebra-gateway/internal/handler"
+	"github.com/ZebraOps/zebra-gateway/internal/middleware"
+	"github.com/ZebraOps/zebra-gateway/internal/model"
+	"github.com/ZebraOps/zebra-gateway/internal/rbac"
+	"github.com/ZebraOps/zebra-gateway/internal/router"
+	"github.com/ZebraOps/zebra-gateway/internal/store"
+	"github.com/ZebraOps/zebra-gateway/pkg/cache"
+	"github.com/ZebraOps/zebra-gateway/pkg/log"
+	nacosClient "github.com/ZebraOps/zebra-gateway/pkg/nacos"
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	swaggerFiles "github.com/swaggo/files"
@@ -29,7 +29,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
-	_ "github.com/ZebraOps/ZebraGateway/docs" // swagger 文档初始化
+	_ "github.com/ZebraOps/zebra-gateway/docs" // swagger 文档初始化
 )
 
 // @title           ZebraGateway API

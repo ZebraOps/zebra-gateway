@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ZebraOps/ZebraGateway/internal/audit"
-	"github.com/ZebraOps/ZebraGateway/internal/model"
-	"github.com/ZebraOps/ZebraGateway/internal/types"
+	"github.com/ZebraOps/zebra-gateway/internal/audit"
+	"github.com/ZebraOps/zebra-gateway/internal/model"
+	"github.com/ZebraOps/zebra-gateway/internal/types"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )

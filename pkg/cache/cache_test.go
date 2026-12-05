@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ZebraOps/ZebraGateway/internal/types"
+	"github.com/ZebraOps/zebra-gateway/internal/types"
 )
 
 func sampleAuth(user string) *types.RBACAuthData {

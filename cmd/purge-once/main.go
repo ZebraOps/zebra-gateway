@@ -22,8 +22,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ZebraOps/ZebraGateway/internal/audit"
-	"github.com/ZebraOps/ZebraGateway/internal/model"
+	"github.com/ZebraOps/zebra-gateway/internal/audit"
+	"github.com/ZebraOps/zebra-gateway/internal/model"
 	"go.uber.org/zap"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"

@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ZebraOps/ZebraGateway/internal/rbac"
-	"github.com/ZebraOps/ZebraGateway/internal/types"
-	"github.com/ZebraOps/ZebraGateway/pkg/cache"
+	"github.com/ZebraOps/zebra-gateway/internal/rbac"
+	"github.com/ZebraOps/zebra-gateway/internal/types"
+	"github.com/ZebraOps/zebra-gateway/pkg/cache"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"go.uber.org/zap"

@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ZebraOps/ZebraGateway/internal/model"
-	"github.com/ZebraOps/ZebraGateway/internal/router"
-	"github.com/ZebraOps/ZebraGateway/internal/types"
+	"github.com/ZebraOps/zebra-gateway/internal/model"
+	"github.com/ZebraOps/zebra-gateway/internal/router"
+	"github.com/ZebraOps/zebra-gateway/internal/types"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 	"gorm.io/gorm"

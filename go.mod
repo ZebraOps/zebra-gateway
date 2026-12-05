@@ -1,4 +1,4 @@
-module github.com/ZebraOps/ZebraGateway
+module github.com/ZebraOps/zebra-gateway
 
 go 1.24.6
 

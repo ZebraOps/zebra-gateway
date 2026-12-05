@@ -1,7 +1,7 @@
 package store
 
 import (
-	"github.com/ZebraOps/ZebraGateway/internal/model"
+	"github.com/ZebraOps/zebra-gateway/internal/model"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
