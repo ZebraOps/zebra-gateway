@@ -41,6 +41,9 @@ whitelist:
     path: "/rbac/login/swagger-token"
   - method: "GET"
     path: "/health"
+  # Prometheus 指标：只由内网监控栈抓取，服务本身只绑 127.0.0.1
+  - method: "GET"
+    path: "/metrics"
   # 告警接入：Alertmanager/Zabbix 没有 JWT，靠 X-Alert-Token 校验（见 ZebraAlert 配置）
   - method: "POST"
     path: "/alert/api/ingest/*"

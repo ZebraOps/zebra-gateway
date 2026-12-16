@@ -25,6 +25,7 @@ import (
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	swaggerFiles "github.com/swaggo/files"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	ginSwagger "github.com/swaggo/gin-swagger"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -229,6 +230,7 @@ func main() {
 		AllowCredentials: false,
 		MaxAge: 12 * time.Hour,
 	}))
+	r.Use(middleware.Metrics())
 	r.Use(middleware.RequestLogger(logger, accessLog, routeManager.AllRoutes))
 	r.Use(middleware.Auth(cfg.JWTSecret, rbacClient, authCache, whitelist, logger, routeManager, routeManager))
 
@@ -237,6 +239,9 @@ func main() {
 
 	// --- 网关自身接口 ---
 	r.GET("/health", api.Health)
+
+	// Prometheus 指标（只绑 127.0.0.1，监控栈内部抓取）
+	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	// 内部接口：清权限缓存（RBAC 在权限/角色/项目授权变更后调用）
 	r.POST("/__internal/purge-auth-cache", func(c *gin.Context) {
