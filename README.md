@@ -364,6 +364,17 @@ zebra-gw whitelist delete 5
 
 ---
 
+## 📈 可观测性（Prometheus 指标）
+
+`GET /metrics` 在网关白名单里（只绑 127.0.0.1，由内网监控栈抓取）：
+
+- `zebra_gateway_http_requests_total{method,route,status}` —— 网关自身路由（含鉴权失败 401/403）
+- `zebra_gateway_http_request_duration_seconds{method,route}` —— Histogram
+- `zebra_gateway_proxy_requests_total{method,group,status}` —— 转发类请求按**路径第一段**聚合
+  （`/rbac/*`）；转发路由没有模板，用路径第一段而不是原始路径，否则基数爆炸
+
+`route` 一律是路由模板；未匹配记 `__unmatched__`。
+
 ## 🚀 快速启动
 
 ### 前置条件
