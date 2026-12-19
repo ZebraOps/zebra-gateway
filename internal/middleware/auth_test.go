@@ -587,3 +587,52 @@ func TestAuthDynamicWhitelistNotConsultedWhenStaticHit(t *testing.T) {
 		t.Fatalf("静态白名单命中后不应再查动态白名单，实际调用 %d 次", got)
 	}
 }
+
+func TestAuthBlocksPathTraversalAndStripsScopeHeaders(t *testing.T) {
+	future := time.Now().Add(time.Hour).Unix()
+	token := signToken(t, authTestSecret, jwt.MapClaims{"sub": "u-low", "exp": future})
+	fake := newFakeRBACServer(t, 0, `{"code":200,"data":{"userName":"low","permissions":{"all":false,"functions":[]}}}`)
+	whitelist := []WhitelistEntry{{Method: "GET", Path: "/health"}}
+	r := gin.New()
+	r.Use(Auth(authTestSecret, rbac.New(fake.URL), cache.New(300), whitelist, zap.NewNop(), nil, nil))
+	r.Any("/*any", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"code": 200,
+			"data": gin.H{
+				"handler":     "reached",
+				"repos":       c.GetHeader("X-Allowed-Repos"),
+				"collections": c.GetHeader("X-Allowed-Collections"),
+			},
+		})
+	})
+
+	// 1. 路径穿越绕过 /rbac/users/me/ 必须被拦截
+	for _, bad := range []string{
+		"/rbac/users/me/../../users",
+		"/rbac/users/me/%2e%2e/%2e%2e/users",
+		"/swagger/../admin/routes",
+	} {
+		req := httptest.NewRequest("GET", bad, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("穿越路径 %q 应返回 400，实际 %d (%s)", bad, w.Code, w.Body.String())
+		}
+	}
+
+	// 2. 白名单请求中客户端伪造的 X-Allowed-Repos / X-Allowed-Collections 必须被清洗
+	req := httptest.NewRequest("GET", "/health", nil)
+	req.Header.Set("X-Allowed-Repos", "*")
+	req.Header.Set("X-Allowed-Collections", "*")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("/health 应返回 200，实际 %d", w.Code)
+	}
+	var resp authResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp.Data["repos"] != "" || resp.Data["collections"] != "" {
+		t.Fatalf("伪造的范围头未被清除: %+v", resp.Data)
+	}
+}

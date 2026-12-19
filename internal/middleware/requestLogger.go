@@ -50,13 +50,20 @@ func RequestLogger(logger *zap.Logger, rec *audit.Writer, routes func() []model.
 		bodyText, bodySize := audit.CaptureBody(c)
 
 		authNote := ""
-		if strings.HasSuffix(origPath, "/login/access-token") {
+		if strings.HasSuffix(origPath, "/login/access-token") && c.Request.Body != nil {
 			// 不能用 c.GetRawData()：它读完之后不一定把 body 还回去，
 			// 反向代理接着转发就会变成 ContentLength>0 但 Body 长度 0，
 			// 表现是登录接口 502（proxy error: ContentLength=45 with Body length 0）。
-			// 必须自己读完再塞回一个等价 reader。
-			body, readErr := io.ReadAll(c.Request.Body)
-			c.Request.Body = io.NopCloser(bytes.NewReader(body))
+			// 同时限制最多预读 64KB，防止超大 Body 打爆内存，并用 MultiReader 拼接剩余流。
+			origBody := c.Request.Body
+			body, readErr := io.ReadAll(io.LimitReader(origBody, 64<<10))
+			c.Request.Body = struct {
+				io.Reader
+				io.Closer
+			}{
+				Reader: io.MultiReader(bytes.NewReader(body), origBody),
+				Closer: origBody,
+			}
 			if readErr == nil && len(body) > 0 {
 				var probe struct {
 					Username string `json:"username"`

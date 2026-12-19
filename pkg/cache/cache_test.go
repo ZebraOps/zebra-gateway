@@ -92,3 +92,15 @@ func TestDifferentUsersIsolated(t *testing.T) {
 		t.Fatalf("多用户缓存串号: u1=%q u2=%q", a.UserName, b.UserName)
 	}
 }
+
+func TestZeroOrNegativeTTLDisablesCache(t *testing.T) {
+	for _, ttl := range []int{0, -1, -60} {
+		c := New(ttl)
+		c.Set("u1", sampleAuth("alice"))
+		if got, ok := c.Get("u1"); ok || got != nil {
+			t.Fatalf("ttl=%d 时缓存应被完全禁用，但命中了 %+v", ttl, got)
+		}
+		c.Delete("u1")
+		c.FlushAll()
+	}
+}

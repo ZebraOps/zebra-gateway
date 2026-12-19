@@ -6,28 +6,29 @@
 
 ![Go](https://img.shields.io/badge/Go-1.24-00ADD8?logo=go&logoColor=white)
 ![Gin](https://img.shields.io/badge/Gin-1.11-00ADD8?logo=gin&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 ![JWT](https://img.shields.io/badge/JWT-HS256-000000?logo=jsonwebtokens&logoColor=white)
 ![Swagger](https://img.shields.io/badge/Swagger-OpenAPI-85EA2D?logo=swagger&logoColor=black)
 ![License](https://img.shields.io/badge/License-Apache%202.0-blue)
 
 ---
 
-<!-- zebra-platform-map: 各仓库同一份，改一处要跟着改其余 9 个 -->
-> **ZebraOps 平台的一个服务。** 官网 <https://zops.org.cn> · 系统文档 <https://zops.org.cn/docs> · 一条命令起全套演示见 [ZebraDemo](https://github.com/ZebraOps/zebraops)
+<!-- zebra-platform-map: 各仓库同一份，改一处要跟着改其余 10 个 -->
+> **ZebraOps 平台仓库导航（11 个公开仓，Apache-2.0）。** 官网 <https://zops.org.cn> · 系统文档 <https://zops.org.cn/docs> · 一条命令起全套演示见 [zebraops](https://github.com/ZebraOps/zebraops)（源仓 [ZebraDemo](https://github.com/ZebraOps/zebra-demo)）
 
-| 服务 | 职责 | 端口 |
+| 仓库 / 服务 | 职责 | 端口 |
 | --- | --- | --- |
 | [**ZebraGateway**](https://github.com/ZebraOps/zebra-gateway) | 唯一入口：JWT 认证、动态路由、白名单、访问日志 | 4121 |
 | [ZebraRBAC](https://github.com/ZebraOps/zebra-rbac) | 用户 / 部门 / 角色 / 权限点 / 菜单树 | 4122 |
 | [ZebraCICD](https://github.com/ZebraOps/zebra-cicd) | 应用、构建、发布、K8s 集群与主机 | 4123 |
 | [ZebraRAG](https://github.com/ZebraOps/zebra-rag) | 知识库、切片、检索、评测 | 4124 |
-| [ZebraAgent](https://github.com/ZebraOps/zebra-agent) | 智能体、MCP 工具面、小马助手 | 4125 |
+| [ZebraAgent](https://github.com/ZebraOps/zebra-agent) | 智能体控制面、MCP 工具面、小马助手 | 4125 / 4126 |
 | [ZebraAlert](https://github.com/ZebraOps/zebra-alert) | 告警接入、归一、降噪、值班、事件 | 4127 |
 | [ZebraJob](https://github.com/ZebraOps/zebra-job) | 调度内核、多步编排、审批、重试 | 4128 |
-| [ZebraAdmin](https://github.com/ZebraOps/zebra-admin) | 控制台（React，唯一前端） | 4120 |
-| [ZebraWeb](https://github.com/ZebraOps/zebra-web) | 官网（静态单页，双语） | 5173 |
-| [ZebraDemo](https://github.com/ZebraOps/zebraops) | 演示栈编排 + 项目总览 | 8080 |
+| [ZebraAdmin](https://github.com/ZebraOps/zebra-admin) | 管理控制台（React，唯一前端） | 4120 |
+| [ZebraWeb](https://github.com/ZebraOps/zebra-web) | 对外官网与系统文档（静态多页，双语） | — |
+| [ZebraDemo](https://github.com/ZebraOps/zebra-demo) | 一键演示栈源仓（13 容器编排、种子、验收） | 8080 (demo) |
+| [zebraops](https://github.com/ZebraOps/zebraops) | 项目门面、架构与运维总文档、同步演示栈 | — |
 
 ## ✨ 核心特性
 
@@ -57,7 +58,7 @@
 | **配置管理** | [Viper](https://github.com/spf13/viper) v1.21（YAML + 环境变量覆盖）                                                 |
 | **日志**     | [Zap](https://github.com/uber-go/zap) v1.27 + [Lumberjack](https://github.com/natefinch/lumberjack) v2.2（日志轮转） |
 | **反向代理** | Go 标准库 `net/http/httputil.ReverseProxy`                                                                           |
-| **动态路由** | [GORM](https://gorm.io) v1.25 + [gorm/driver/postgres](https://github.com/go-gorm/postgres) v1.5（PostgreSQL）       |
+| **动态路由** | [GORM](https://gorm.io) v1.25 + [gorm/driver/postgres](https://github.com/go-gorm/postgres) v1.5（PostgreSQL 16）    |
 | **CLI 工具** | [cobra](https://github.com/spf13/cobra) v1.9                                                                         |
 | **API 文档** | [swaggo/swag](https://github.com/swaggo/swag) v1.16.6 + [gin-swagger](https://github.com/swaggo/gin-swagger) v1.6.1  |
 | **权限服务** | ZebraRBAC（FastAPI，`GET /api/authorization`）                                                                       |
@@ -191,10 +192,13 @@ ZebraGateway/
 网关是平台的**唯一入口**，也是**唯一做授权的地方**。它做三件事：验 JWT → 拿 `method + uri` 找 RBAC 判权限 → 反代到后端服务。
 
 ```
-浏览器 ──▶ Gateway :4121 ──┬── /rbac/*   ──▶ ZebraRBAC   :4122
-                          ├── /cicd/*   ──▶ ZebraCICD   :4123
-                          ├── /rag/*    ──▶ ZebraRAG    :4124
-                          └── /agent/*  ──▶ ZebraAgent  :4125
+浏览器 ──▶ Gateway :4121 ──┬── /rbac/*      ──▶ ZebraRBAC   :4122
+                          ├── /cicd/*      ──▶ ZebraCICD   :4123
+                          ├── /rag/*       ──▶ ZebraRAG    :4124
+                          ├── /agent/api/* ──▶ ZebraAgent  :4125
+                          ├── /assistant/* ──▶ 小马        :4126
+                          ├── /alert/*     ──▶ ZebraAlert  :4127
+                          └── /job/*       ──▶ ZebraJob    :4128
 ```
 
 - 路由表与白名单存 PostgreSQL，**热更新不重启**（`RouteReloadInterval`，默认 30s）。
@@ -380,7 +384,7 @@ zebra-gw whitelist delete 5
 ### 前置条件
 
 - Go 1.24+
-- PostgreSQL 实例（用于路由配置持久化），提前创建数据库 `zebra_gateway`
+- PostgreSQL 16 实例（用于路由配置持久化），提前创建数据库 `zebra_gateway`
 - ZebraRBAC 已启动（默认 `:4122`）
 - `JWTSecret` 与 ZebraRBAC `SECRET_KEY` 保持一致
 
@@ -509,7 +513,6 @@ PostgreSQL                   ← 共享数据库
 
 ## ⚠️ 已知限制
 
-- **动态路由没有管理界面**：只能走 REST API 或自带 CLI，运维侧不友好。
 - **无熔断 / 限流 / 重试**：后端慢了就是整体慢。
 - **CORS 白名单手工维护**，新域名忘了加就是浏览器侧 403（空 body，很容易误判成鉴权失败）。
 - **权限缓存有窗口**：改权限后最多 `CacheTTL` 秒才生效。
@@ -523,17 +526,17 @@ PostgreSQL                   ← 共享数据库
 | 变量 | 用途 |
 |---|---|
 | `ZEBRA_GW_APP_JWTSECRET` | JWT 签名密钥，必须与 ZebraRBAC `SECRET_KEY` 一致 |
-| `ZEBRA_GW_APP_DATABASEURL` | PostgreSQL 连接（`zebra_gateway` 库，存路由配置与访问日志） |
+| `ZEBRA_GW_APP_DATABASEURL` | PostgreSQL 16 连接（`zebra_gateway` 库，存路由配置与访问日志） |
 | `ZEBRA_GW_APP_RBACURL` | ZebraRBAC 服务地址 |
-
-> 历史提交里可能仍残留早期明文口令。仓库为私有，但建议轮换 PG 与 JWT 密钥。
 
 ## 🔗 相关仓库
 
-平台按仓库拆分，均托管在私有 GitLab（ZebraOps 组）：
+全平台共 11 个公开仓库，以 Apache-2.0 协议托管在 GitHub [`ZebraOps`](https://github.com/ZebraOps) 组织：
 
 | 仓库 | 角色 |
 |---|---|
+| [zebraops](https://github.com/ZebraOps/zebraops) | 项目门面 + 平台总文档 + 同步演示栈 |
+| [zebra-demo](https://github.com/ZebraOps/zebra-demo) | 一键演示栈源仓（13 容器编排 / 种子 / 13 段验收） |
 | [zebra-admin](https://github.com/ZebraOps/zebra-admin) | 前端控制台 |
 | [zebra-gateway](https://github.com/ZebraOps/zebra-gateway) | 网关（鉴权 + 反代，本仓库） |
 | [zebra-rbac](https://github.com/ZebraOps/zebra-rbac) | 身份与权限中心 |
@@ -542,13 +545,12 @@ PostgreSQL                   ← 共享数据库
 | [zebra-agent](https://github.com/ZebraOps/zebra-agent) | AI 层：MCP 工具面 + 小马助手 |
 | [zebra-alert](https://github.com/ZebraOps/zebra-alert) | 告警接入与响应 |
 | [zebra-job](https://github.com/ZebraOps/zebra-job) | 调度与编排 |
-| [zebra-ops](https://github.com/ZebraOps/zebraops) | 项目门面 + 一键演示栈 |
-| [zebra-web](https://github.com/ZebraOps/zebra-web) | 官网 |
+| [zebra-web](https://github.com/ZebraOps/zebra-web) | 对外官网与系统文档 |
 
 ## 📚 文档
 
 - 平台架构、AI Native 设计、运维手册、路线图：`ZebraAgent/docs/`（ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP）
-- 项目门面与一键演示栈：`../zebra-ops`
+- 项目门面与一键演示栈：`../zebraops`
 
 
 ---
@@ -577,7 +579,7 @@ POST /rag/query  →  http://host.docker.internal:4124/api/query
 
 每次请求落 `gateway_access_log` 表，用于回答「谁在什么时候调了哪个接口、结果如何」。
 查询接口 `GET /admin/logs`（列表）、`/admin/logs/summary`（统计）、`/admin/logs/retention`（保留情况），
-前端在 **基础设施 → 全局日志**（`/infra/logs`）。
+前端在 **平台管理 → 平台治理 → 全局日志**（`/governance/logs`）。
 
 | 列 | 说明 |
 |---|---|

@@ -94,7 +94,6 @@ func (w *Writer) loop() {
 			if n := w.dropped.Swap(0); n > 0 {
 				// 只在真正写成功之后报一次，避免刷屏
 				w.logger.Warn("访问日志队列曾满，有记录被丢弃", zap.Int64("dropped", n))
-				w.dropped.Store(n) // 保留累计值给 /admin/logs/summary 展示
 			}
 		}
 		buf = buf[:0]

@@ -3,6 +3,7 @@ package middleware
 import (
 	"fmt"
 	"net/http"
+	pathpkg "path"
 	"strconv"
 	"strings"
 
@@ -57,12 +58,23 @@ func Auth(
 	secretKey := []byte(jwtSecret)
 
 	return func(c *gin.Context) {
-		path := c.Request.URL.Path
+		rawPath := c.Request.URL.Path
+		rawEscaped := strings.ToLower(c.Request.URL.RawPath)
 		method := c.Request.Method
 
-		// --- 安全：移除客户端传入的身份头，防止伪造 ---
+		// --- 安全：移除客户端传入的身份与范围头，防止伪造 ---
 		c.Request.Header.Del("X-User-Id")
 		c.Request.Header.Del("X-User-Name")
+		c.Request.Header.Del("X-Allowed-Repos")
+		c.Request.Header.Del("X-Allowed-Collections")
+
+		// --- 安全：拦截路径穿越（如 /rbac/users/me/../../users 绕过自助接口/功能点校验） ---
+		if hasDotDotSegment(rawPath) || strings.Contains(rawEscaped, "%2e") || strings.Contains(rawPath, "\\") {
+			types.Error(c, http.StatusBadRequest, 400, "非法请求路径")
+			return
+		}
+		path := cleanRequestPath(rawPath)
+		c.Request.URL.Path = path
 
 		// --- 白名单检查 ---
 		for _, entry := range whitelist {
@@ -83,7 +95,7 @@ func Auth(
 		// WebSocket 与浏览器 window.open 带不了自定义头，只能把 token 放 query。
 		// 收紧到只对「终端 / 下载」放开，避免整站都能用 URL 里的 token 绕过。
 		if authHeader == "" {
-			pp := c.Request.URL.Path
+			pp := path
 			if strings.HasSuffix(pp, "/terminal") || strings.HasSuffix(pp, "/download") || strings.HasSuffix(pp, "/upload") {
 				if qt := c.Query("token"); qt != "" {
 					authHeader = "Bearer " + qt
@@ -156,7 +168,6 @@ func Auth(
 			c.Request.Header.Set("X-User-Id", userID)
 			c.Request.Header.Set("X-User-Name", authData.UserName)
 			setProjectScope(c, authData)
-		setCollectionScope(c, authData)
 			setCollectionScope(c, authData)
 			c.Set(string(types.ContextUserID), userID)
 			c.Set(string(types.ContextUserName), authData.UserName)
@@ -274,6 +285,32 @@ func matchPathParams(pattern, path string) bool {
 // 客户端传什么 id 都不认，因此不需要功能点授权也不会越权。
 func isSelfService(path string) bool {
 	return strings.HasPrefix(path, "/rbac/users/me/")
+}
+
+// hasDotDotSegment 检查原始路径是否包含 "." 或 ".." 穿越段。
+func hasDotDotSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." || seg == "." {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanRequestPath 规范化重复斜杠（如 //rbac/users），同时保留合法尾斜杠。
+func cleanRequestPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	trailing := len(p) > 1 && strings.HasSuffix(p, "/")
+	cleaned := pathpkg.Clean(p)
+	if !strings.HasPrefix(cleaned, "/") {
+		cleaned = "/" + cleaned
+	}
+	if trailing && cleaned != "/" {
+		cleaned += "/"
+	}
+	return cleaned
 }
 
 // setProjectScope 把「这个人能看哪些项目」传给下游。

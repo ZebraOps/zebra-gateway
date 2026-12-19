@@ -8,28 +8,29 @@
 
 ![Go](https://img.shields.io/badge/Go-1.24-00ADD8?logo=go&logoColor=white)
 ![Gin](https://img.shields.io/badge/Gin-1.11-00ADD8?logo=gin&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 ![JWT](https://img.shields.io/badge/JWT-HS256-000000?logo=jsonwebtokens&logoColor=white)
 ![Swagger](https://img.shields.io/badge/Swagger-OpenAPI-85EA2D?logo=swagger&logoColor=black)
 ![License](https://img.shields.io/badge/License-Apache%202.0-blue)
 
 ---
 
-<!-- zebra-platform-map: identical in all 10 repos; change one, change them all -->
-> **One service of the ZebraOps platform.** Website <https://zops.org.cn> · Docs <https://zops.org.cn/docs> · One-command full demo: [ZebraDemo](https://github.com/ZebraOps/zebraops)
+<!-- zebra-platform-map: identical in all 11 repos; change one, change them all -->
+> **ZebraOps platform map (11 public repos, Apache-2.0).** Website <https://zops.org.cn> · Docs <https://zops.org.cn/docs> · One-command full demo: [zebraops](https://github.com/ZebraOps/zebraops) (source: [ZebraDemo](https://github.com/ZebraOps/zebra-demo))
 
-| Service | Responsibility | Port |
+| Repo / Service | Responsibility | Port |
 | --- | --- | --- |
 | [**ZebraGateway**](https://github.com/ZebraOps/zebra-gateway) | Single entry: JWT auth, dynamic routes, allowlist, access log | 4121 |
 | [ZebraRBAC](https://github.com/ZebraOps/zebra-rbac) | Users, departments, roles, permission points, menu tree | 4122 |
 | [ZebraCICD](https://github.com/ZebraOps/zebra-cicd) | Applications, builds, releases, K8s clusters and hosts | 4123 |
 | [ZebraRAG](https://github.com/ZebraOps/zebra-rag) | Knowledge base, chunking, retrieval, evaluation | 4124 |
-| [ZebraAgent](https://github.com/ZebraOps/zebra-agent) | Agent, MCP tool surface, XiaoMa assistant | 4125 |
+| [ZebraAgent](https://github.com/ZebraOps/zebra-agent) | Agent control plane, MCP tool surface, XiaoMa assistant | 4125 / 4126 |
 | [ZebraAlert](https://github.com/ZebraOps/zebra-alert) | Alert ingest, normalize, noise control, on-call, incidents | 4127 |
 | [ZebraJob](https://github.com/ZebraOps/zebra-job) | Scheduler kernel, multi-step orchestration, approvals, retries | 4128 |
 | [ZebraAdmin](https://github.com/ZebraOps/zebra-admin) | Web console (React, the only frontend) | 4120 |
-| [ZebraWeb](https://github.com/ZebraOps/zebra-web) | Website (static single page, bilingual) | 5173 |
-| [ZebraDemo](https://github.com/ZebraOps/zebraops) | Demo stack orchestration + project overview | 8080 |
+| [ZebraWeb](https://github.com/ZebraOps/zebra-web) | Public website & system docs (static multi-page, bilingual) | — |
+| [ZebraDemo](https://github.com/ZebraOps/zebra-demo) | One-command demo stack source (13 containers, seed, acceptance) | 8080 (demo) |
+| [zebraops](https://github.com/ZebraOps/zebraops) | Project front door, operations & governance docs, synced demo stack | — |
 
 ## ✨ Core Features
 
@@ -58,7 +59,7 @@
 | **Config Mgmt**      | [Viper](https://github.com/spf13/viper) v1.21 (YAML + environment variable override)                                    |
 | **Logging**          | [Zap](https://github.com/uber-go/zap) v1.27 + [Lumberjack](https://github.com/natefinch/lumberjack) v2.2 (log rotation) |
 | **Reverse Proxy**    | Go standard library `net/http/httputil.ReverseProxy`                                                                    |
-| **Dynamic Routes**   | [GORM](https://gorm.io) v1.25 + [gorm/driver/postgres](https://github.com/go-gorm/postgres) v1.5 (PostgreSQL)           |
+| **Dynamic Routes**   | [GORM](https://gorm.io) v1.25 + [gorm/driver/postgres](https://github.com/go-gorm/postgres) v1.5 (PostgreSQL 16)        |
 | **CLI Tool**         | [cobra](https://github.com/spf13/cobra) v1.9                                                                            |
 | **API Docs**         | [swaggo/swag](https://github.com/swaggo/swag) v1.16.6 + [gin-swagger](https://github.com/swaggo/gin-swagger) v1.6.1     |
 | **Auth Service**     | ZebraRBAC (FastAPI, `GET /api/authorization`)                                                                           |
@@ -352,7 +353,7 @@ Upstream services can directly read these headers to identify the caller, no nee
 ### Prerequisites
 
 - Go 1.24+
-- PostgreSQL instance (for route persistence), pre-create database `zebra_gateway`
+- PostgreSQL 16 instance (for route persistence), pre-create database `zebra_gateway`
 - ZebraRBAC running (default `:4122`)
 - `JWTSecret` must match ZebraRBAC `SECRET_KEY`
 
@@ -473,21 +474,20 @@ PostgreSQL                   ← Shared database
 
 ## Known limitations
 
-- **Routing has no management UI** — routes are managed through the REST API or the bundled CLI, which is unfriendly for day-to-day operations.
 - **No circuit breaking, rate limiting or retries**: if a backend is slow, everything behind the gateway is slow.
 - **CORS allow-list is maintained by hand.** A new origin that is forgotten produces a browser-side 403 with an empty body — easy to misread as an authentication failure.
 - **Permission cache has a window**: changes take effect after at most `CacheTTL` seconds (default 300).
-- **Route rewrites must be written as the prefix itself** (`/alert`, `/job`), not as a replacement path; a bare prefix produces `/alert/alert/api/...`.
-
-
+- **`rewrite` replaces the stripped `prefix`**: the gateway strips `prefix` from the request path and prepends `rewrite` (e.g. `prefix=/rag` + `rewrite=/api` turns `/rag/query` into `/api/query`). For upstreams whose own routes already start with their service prefix (`ZebraAlert` `/alert/...`, `ZebraJob` `/job/...`), set `rewrite` to `/alert` or `/job` so the upstream receives `/alert/api/...` instead of `/api/...`.
 
 ## 🔗 Related Repositories
 
-The platform is split by repository, all hosted in the private ZebraOps GitLab group:
+ZebraOps is open-sourced across 11 public repositories under the GitHub [`ZebraOps`](https://github.com/ZebraOps) organization (Apache-2.0):
 
 | Repo | Role |
 |---|---|
-| [zebra-admin](https://github.com/ZebraOps/zebra-admin) | Frontend console |
+| [zebraops](https://github.com/ZebraOps/zebraops) | Project front door, platform docs & synced demo stack |
+| [zebra-demo](https://github.com/ZebraOps/zebra-demo) | One-command demo stack source (13 containers / seed / 13-section acceptance) |
+| [zebra-admin](https://github.com/ZebraOps/zebra-admin) | Frontend console (includes Gateway routes/whitelist UI & `/governance/logs` access-log viewer) |
 | [zebra-gateway](https://github.com/ZebraOps/zebra-gateway) | Gateway (auth + reverse proxy, this repo) |
 | [zebra-rbac](https://github.com/ZebraOps/zebra-rbac) | Identity and permission centre |
 | [zebra-cicd](https://github.com/ZebraOps/zebra-cicd) | Release / Kubernetes execution hub |
@@ -495,8 +495,7 @@ The platform is split by repository, all hosted in the private ZebraOps GitLab g
 | [zebra-agent](https://github.com/ZebraOps/zebra-agent) | AI layer: MCP tool surface + assistant |
 | [zebra-alert](https://github.com/ZebraOps/zebra-alert) | Alert intake and response |
 | [zebra-job](https://github.com/ZebraOps/zebra-job) | Scheduler and orchestration |
-| [zebra-ops](https://github.com/ZebraOps/zebraops) | Project front door + one-command demo stack |
-| [zebra-web](https://github.com/ZebraOps/zebra-web) | Marketing site |
+| [zebra-web](https://github.com/ZebraOps/zebra-web) | Public website & system docs |
 
 ## 🔐 Credentials & Configuration
 
@@ -505,15 +504,13 @@ This repo **contains no real credentials**: sensitive fields in `config/configs.
 | Variable | Purpose |
 |---|---|
 | `ZEBRA_GW_APP_JWTSECRET` | JWT signing key, must match ZebraRBAC `SECRET_KEY` |
-| `ZEBRA_GW_APP_DATABASEURL` | PostgreSQL connection (`zebra_gateway` db: routes + access log) |
+| `ZEBRA_GW_APP_DATABASEURL` | PostgreSQL 16 connection (`zebra_gateway` db: routes + access log) |
 | `ZEBRA_GW_APP_RBACURL` | ZebraRBAC service address |
-
-> Earlier commits may still contain legacy plaintext secrets. The repo is private, but rotating PG and JWT keys is recommended.
 
 ## 📚 Documentation
 
 - Platform architecture, AI-native design, operations manual, roadmap: `ZebraAgent/docs/` (ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP)
-- Project front door and one-command demo stack: `../zebra-ops`
+- Project front door and one-command demo stack: `../zebraops`
 ## 📄 License
 
 [Apache-2.0](./LICENSE) and [NOTICE](./NOTICE)
