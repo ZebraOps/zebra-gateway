@@ -103,7 +103,7 @@
 
 ### 鉴权中间件详细流程
 
-**关键更新**：从 v1.1.0 开始，权限检查使用**原始请求路径**（`c.Request.URL.Path`）而非网关内部重写后的路径，确保与数据库中存储的功能权限 URI 精确匹配。支持以下三种匹配模式：
+**关键更新**：从 v1.1.0 开始，权限检查使用**原始请求路径**（`c.Request.URL.Path`）与 HTTP 方法（`method + path`）而非网关内部重写后的路径，确保与数据库中存储的功能权限 URI 精确匹配。支持以下三种路径匹配模式：
 
 1. **精确匹配** — `/rbac/users` 只匹配该路径
 2. **前缀通配** — `/rbac/users/*` 匹配 `/rbac/users/123` 等所有子路径
@@ -112,14 +112,16 @@
 ```
 请求到达网关
     │
-    ├─[1] 删除客户端伪造的 X-User-Id / X-User-Name 请求头（防注入）
+    ├─[1] 清理客户端伪造的 X-User-Id / X-User-Name / X-Allowed-Repos / X-Allowed-Collections 请求头
+    │     拦截路径穿越（.. / . / %2e / \ → 400），生成或透传 X-Request-Id
     │
-    ├─[2] 路径在静态白名单（YAML）？ ──── YES ──► 直接放行
+    ├─[2] 路径在静态白名单（YAML + /__internal/purge-auth-cache）？ ── YES ──► 直接放行
     │
-    ├─[3] 路径在动态白名单（DB）？   ──── YES ──► 直接放行
+    ├─[3] 路径在动态白名单（DB）？                                  ── YES ──► 直接放行
     │         NO
     ▼
   提取 Authorization: Bearer <token>
+  （仅 /terminal、/download、/upload 后缀路径支持 ?token=<jwt> 回退）
     │  无 token ──► 401 缺少认证头
     ▼
   本地 HS256 验证 JWT 签名，取 sub 字段 = userID
@@ -131,14 +133,16 @@
                         │  失败 ──► 401 权限获取失败
                         └─ 成功 ──► 写入缓存（TTL 由配置决定）
     │
-    ├─ permissions.all == true（超级管理员）────────────────────► 放行
+    ├─ 自助接口 /rbac/users/me/*（仅操作当前 token 自身用户）─────► 放行并注入身份/范围头
     │
-    └─ 检查 request.path ∈ permissions.functions 列表
-           ├── 支持精确匹配："/publish/tasks"
-           ├── 支持前缀通配："/publish/tasks/*"
-           └── 支持参数化路径："/rbac/roles/{role_id}" 匹配 "/rbac/roles/123"
+    ├─ permissions.all == true（超级管理员）─────────────────────► 放行并注入身份/范围头
+    │
+    └─ 检查 (request.method + request.path) ∈ permissions.functions 列表
+           ├── 支持精确匹配："GET /publish/tasks"
+           ├── 支持前缀通配："* /publish/tasks/*"
+           └── 支持参数化路径："PUT /rbac/roles/{role_id}" 匹配 "PUT /rbac/roles/123"
                │
-               ├── 匹配 ──► 放行，注入 X-User-Id / X-User-Name 请求头
+               ├── 匹配 ──► 放行，注入 X-User-Id / X-User-Name / X-Allowed-Repos / X-Allowed-Collections
                └── 不匹配 ──► 403 权限不足
 ```
 
@@ -148,39 +152,51 @@
 
 ```
 ZebraGateway/
-├── main.go                          # 入口：初始化配置、DB、路由管理器
+├── main.go                          # 入口：初始化配置、Nacos、DB、审计、路由管理器与 Gin
+├── start.sh                         # 启动脚本（导出 Nacos 默认环境变量并运行服务）
 ├── go.mod
 ├── cmd/
-│   └── cli/
-│       └── main.go                  # zebra-gw CLI 工具（Cobra）
+│   ├── cli/
+│   │   └── main.go                  # zebra-gw CLI 工具（Cobra：路由与白名单 CRUD）
+│   └── purge-once/
+│       └── main.go                  # 一次性访问日志归档与过期清理工具
 ├── config/
-│   ├── config.go                    # Viper 配置加载结构体
-│   └── configs.yaml                 # 默认配置（支持环境变量覆盖）
-├── docs/                            # swag 自动生成（swagger.json / swagger.yaml / docs.go）
+│   ├── config.go                    # Viper 配置加载结构体（含 CORS AllowOrigins 与 Nacos）
+│   └── configs.yaml                 # 默认配置（支持 ZEBRA_GW_ 环境变量覆盖）
+├── docs/                            # 本地文档（configuration/errors/schema.md）及 swag 生成产物
 ├── internal/
 │   ├── api/
-│   │   └── api.go                   # 具名 handler（供 swag 生成文档）
+│   │   └── api.go                   # 具名 handler（/health 等，供 swag 生成文档）
+│   ├── audit/
+│   │   ├── body.go                  # 请求体采集（64KB 上限）、敏感字段递归脱敏与截断
+│   │   └── writer.go                # 访问日志异步批量写库、分级保留与 .jsonl.gz 归档清理
 │   ├── handler/
-│   │   └── route.go                 # 管理 API：路由 & 白名单 CRUD
+│   │   ├── log.go                   # 管理 API：访问日志查询 / 统计 / 保留策略 / CSV 导出
+│   │   └── route.go                 # 管理 API：路由 & 白名单 CRUD 与热重载
 │   ├── middleware/
-│   │   ├── auth.go                  # JWT 解析 + RBAC 权限校验中间件（核心）
+│   │   ├── auth.go                  # JWT 解析 + RBAC 权限校验与身份/范围头注入中间件（核心）
+│   │   ├── metrics.go               # Prometheus RED 指标采集中间件
 │   │   ├── proxy.go                 # httputil.ReverseProxy 反向代理（静态路由备用）
-│   │   └── requestLogger.go         # Zap 结构化请求日志中间件
+│   │   └── requestLogger.go         # Zap 结构化日志 + gateway_access_log 审计采集中间件
 │   ├── model/
+│   │   ├── access_log.go            # GORM 模型：AccessLog（gateway_access_log）
 │   │   └── route.go                 # GORM 模型：ServiceRoute、WhitelistRoute
 │   ├── rbac/
-│   │   └── client.go                # RBAC HTTP 客户端，调用 /api/authorization
+│   │   └── client.go                # RBAC HTTP 客户端，调用 GET /api/authorization
 │   ├── router/
-│   │   └── manager.go               # 动态路由管理器（热更新、最长前缀匹配）
+│   │   └── manager.go               # 动态路由管理器（热更新、分段边界最长前缀匹配）
 │   ├── store/
 │   │   └── store.go                 # PostgreSQL 连接 + AutoMigrate
 │   └── types/
 │       └── types.go                 # 公共类型：Response、RBACAuthData、ContextKey
 ├── pkg/
 │   ├── cache/
-│   │   └── cache.go                 # go-cache 权限缓存封装（TTL 可配置）
-│   └── log/
-│       └── logger.go                # Zap + Lumberjack 日志初始化
+│   │   └── cache.go                 # go-cache 权限缓存封装（TTL 可配置 + FlushAll）
+│   ├── log/
+│   │   └── logger.go                # Zap + Lumberjack 日志初始化
+│   └── nacos/
+│       ├── client.go                # Nacos 客户端封装（注册/注销/服务发现）
+│       └── config.go                # Nacos 配置加载器
 └── logs/
     └── app.log                      # 运行时日志（自动创建）
 ```
@@ -211,26 +227,44 @@ ZebraGateway/
 
 ## 🔧 配置说明
 
-配置文件路径：`config/configs.yaml`，所有字段均可通过环境变量 `ZEBRA_GW_APP_<字段名>` 覆盖（Viper 自动绑定）。
+配置文件路径：`config/configs.yaml`，所有字段均可通过环境变量覆盖（前缀 `ZEBRA_GW_`，`.` 替换为 `_`，如 `ZEBRA_GW_APP_PORT`、`ZEBRA_GW_NACOS_SERVER_ADDR`）。
 
 ```yaml
 app:
-  Port: "4121" # 网关监听端口
+  Port: "4121" # 网关监听端口（监听 :4121 所有网卡）
   JWTSecret: "..." # 与 ZebraRBAC SECRET_KEY 保持一致
-  RbacURL: "http://..." # ZebraRBAC 服务地址
+  RbacURL: "http://127.0.0.1:4122" # ZebraRBAC 服务地址
   CacheTTL: 300 # 权限缓存有效期（秒），设为 0 禁用缓存
   DatabaseURL:
     "postgres://user:pass@host:5432/zebra_gateway?sslmode=disable"
-    # PostgreSQL DSN，用于动态路由持久化
+    # PostgreSQL DSN，用于动态路由持久化与访问日志
   RouteReloadInterval: "30s" # 路由自动热更新间隔（支持 s/m/h）
+  AllowOrigins: [] # 额外追加的 CORS 来源（也支持 ZEBRA_GW_APP_ALLOWORIGINS 逗号分隔注入）
 
-# 初始静态路由（仅首次启动时导入 DB，之后以 DB 为准）
+# 可选：Nacos 配置中心与服务发现
+# 注意：config/configs.yaml 默认填了 localhost:8848；本地无 Nacos 时建议设为空串 ""
+# 或设置环境变量 ZEBRA_GW_NACOS_SERVER_ADDR=""，避免启动时尝试连接 Nacos 报错后再回退本地配置
+nacos:
+  server_addr: ""
+  namespace: ""
+  username: "nacos"
+  password: "nacos"
+  group: "DEFAULT_GROUP"
+  use_service_discovery: false
+
+# 初始静态路由（仅首次启动 DB 为空时导入 service_routes 表，之后以 DB 为准）
 services:
   - prefix: "/rbac"
-    target: "http://..."
+    target: "http://127.0.0.1:4122"
     rewrite: "/api"
+  - prefix: "/cicd"
+    target: "http://127.0.0.1:4123"
+    rewrite: ""
+  - prefix: "/alert"
+    target: "http://127.0.0.1:4127"
+    rewrite: "/alert"
 
-# 初始静态白名单（仅首次启动时导入 DB，之后以 DB 为准）
+# 初始静态白名单（同时作为内存静态白名单，并在首次启动 DB 为空时导入 whitelist_routes 表）
 whitelist:
   - method: "POST"
     path: "/rbac/login/access-token"
@@ -305,10 +339,11 @@ whitelist:
 
 ### 方式二：CLI 工具（zebra-gw）
 
-编译 CLI：
+编译 CLI（Windows 下输出为 `zebra-gw.exe`）：
 
 ```bash
-go build -o zebra-gw.exe ./cmd/cli/
+go build -o zebra-gw ./cmd/cli/
+# Windows: go build -o zebra-gw.exe ./cmd/cli/
 ```
 
 **路由管理：**
@@ -357,27 +392,27 @@ zebra-gw whitelist delete 5
 
 ## 📤 上游请求头注入
 
-鉴权通过后，网关会向上游服务注入以下请求头：
+网关在鉴权前会**先剥离客户端传入的同名请求头**（防止身份与数据范围伪造），鉴权通过后向上游服务注入以下请求头：
 
-| 请求头        | 说明                    |
-| ------------- | ----------------------- |
-| `X-User-Id`   | JWT sub 字段，即用户 ID |
-| `X-User-Name` | RBAC 返回的用户名       |
+| 请求头                  | 说明                                                                                     |
+| ----------------------- | ---------------------------------------------------------------------------------------- |
+| `X-Request-Id`          | 链路追踪 ID（若客户端未传则由网关自动生成，同时写入响应头与 `gateway_access_log.trace_id`） |
+| `X-User-Id`             | JWT `sub` 字段，即当前用户 ID                                                            |
+| `X-User-Name`           | ZebraRBAC 返回的用户名                                                                   |
+| `X-Allowed-Repos`       | 项目级权限范围：超管为 `*`；受限用户为逗号分隔 `repo_id`（如 `3,5`）；无任何项目时为空串 `""`（默认拒绝） |
+| `X-Allowed-Collections` | 知识库集合权限范围：超管为 `*`；受限用户为逗号分隔 `collection_id`；无任何集合时为空串 `""` |
 
-上游服务可直接读取这两个请求头获取调用方身份，无需再验证 JWT。
+上游服务可直接读取这些请求头获取调用方身份与资源授权范围，无需重复解析 JWT。
 
 ---
 
 ## 📈 可观测性（Prometheus 指标）
 
-`GET /metrics` 在网关白名单里（只绑 127.0.0.1，由内网监控栈抓取）：
+`GET /metrics` 位于网关静态白名单中。**注意：`main.go` 监听 `:4121` 所有网卡（而非仅 `127.0.0.1`）**，生产部署时务必在边缘 Nginx / Ingress 拦截 `/metrics`，仅允许内网监控栈抓取：
 
-- `zebra_gateway_http_requests_total{method,route,status}` —— 网关自身路由（含鉴权失败 401/403）
-- `zebra_gateway_http_request_duration_seconds{method,route}` —— Histogram
-- `zebra_gateway_proxy_requests_total{method,group,status}` —— 转发类请求按**路径第一段**聚合
-  （`/rbac/*`）；转发路由没有模板，用路径第一段而不是原始路径，否则基数爆炸
-
-`route` 一律是路由模板；未匹配记 `__unmatched__`。
+- `zebra_gateway_http_requests_total{method,route,status}` —— 网关处理的**全部请求**（含鉴权失败 401/403）：网关自身路由取 Gin `FullPath()` 路由模板（如 `/admin/routes/:id`）；反向代理或未命中 Gin 路由的请求（`FullPath()` 为空）按**路径第一段**聚合（如 `/rbac/*`），**不使用** `__unmatched__` 标签值
+- `zebra_gateway_http_request_duration_seconds{method,route}` —— 请求耗时 Histogram（`route` 口径同上）
+- `zebra_gateway_proxy_requests_total{method,group,status}` —— 仅统计落入反向代理 / `NoRoute` 的请求，`group` 为路径第一段（如 `/rbac/*`），避免带业务 ID 的原始路径导致标签基数爆炸
 
 ## 🚀 快速启动
 
@@ -391,11 +426,11 @@ zebra-gw whitelist delete 5
 ### 本地开发
 
 ```bash
-
 # 下载依赖
 go mod tidy
 
-# 修改配置（重点设置 DatabaseURL、RbacURL）
+# 修改配置（重点设置 DatabaseURL、RbacURL；若本地未启动 Nacos，将 nacos.server_addr 置空或导出 ZEBRA_GW_NACOS_SERVER_ADDR=""）
+export ZEBRA_GW_NACOS_SERVER_ADDR=""
 vim config/configs.yaml
 
 # 启动网关（首次启动自动建表并导入 YAML 中的初始路由）
@@ -409,6 +444,8 @@ export ZEBRA_GW_APP_PORT=4121
 export ZEBRA_GW_APP_JWTSECRET=<生产密钥>
 export ZEBRA_GW_APP_RBACURL=http://zebra-rbac:4122
 export ZEBRA_GW_APP_DATABASEURL=postgres://user:pass@pg-host:5432/zebra_gateway?sslmode=disable
+export ZEBRA_GW_NACOS_SERVER_ADDR=""
+export ZEBRA_INTERNAL_TOKEN=<内部共享令牌>
 
 go build -o zebra-gateway . && ./zebra-gateway
 ```
@@ -417,27 +454,33 @@ go build -o zebra-gateway . && ./zebra-gateway
 
 ## 📋 接口列表
 
-### 网关自身
+### 网关自身与内部接口
 
-| 方法  | 路径         | 鉴权 | 说明                            |
-| ----- | ------------ | ---- | ------------------------------- |
-| `GET` | `/health`    | 无   | 网关自身健康检查                |
-| `GET` | `/swagger/*` | 无   | Swagger UI 文档（含 JSON/YAML） |
+| 方法   | 路径                            | 鉴权               | 说明                                                          |
+| ------ | ------------------------------- | ------------------ | ------------------------------------------------------------- |
+| `GET`  | `/health`                       | 无                 | 网关自身健康检查                                              |
+| `GET`  | `/metrics`                      | 无（白名单）       | Prometheus 指标（边缘 Nginx/Ingress 需对外屏蔽）              |
+| `GET`  | `/swagger/*`                    | 无                 | Swagger UI 文档（含 JSON/YAML）                               |
+| `POST` | `/__internal/purge-auth-cache`  | `X-Internal-Token` | 内部接口：ZebraRBAC 权限写操作后主动清空网关内存权限缓存      |
 
 ### 管理 API
 
-| 方法     | 路径                        | 鉴权 | 说明               |
-| -------- | --------------------------- | ---- | ------------------ |
-| `GET`    | `/admin/routes`             | JWT  | 列出所有服务路由   |
-| `POST`   | `/admin/routes`             | JWT  | 新增服务路由       |
-| `PUT`    | `/admin/routes/:id`         | JWT  | 更新服务路由       |
-| `DELETE` | `/admin/routes/:id`         | JWT  | 删除服务路由       |
-| `POST`   | `/admin/routes/:id/enable`  | JWT  | 启用服务路由       |
-| `POST`   | `/admin/routes/:id/disable` | JWT  | 禁用服务路由       |
-| `POST`   | `/admin/routes/reload`      | JWT  | 手动触发路由热更新 |
-| `GET`    | `/admin/whitelists`         | JWT  | 列出所有白名单     |
-| `POST`   | `/admin/whitelists`         | JWT  | 新增白名单条目     |
-| `DELETE` | `/admin/whitelists/:id`     | JWT  | 删除白名单条目     |
+| 方法     | 路径                        | 鉴权       | 说明                                       |
+| -------- | --------------------------- | ---------- | ------------------------------------------ |
+| `GET`    | `/admin/routes`             | JWT + RBAC | 列出所有服务路由                           |
+| `POST`   | `/admin/routes`             | JWT + RBAC | 新增服务路由                               |
+| `PUT`    | `/admin/routes/:id`         | JWT + RBAC | 更新服务路由                               |
+| `DELETE` | `/admin/routes/:id`         | JWT + RBAC | 删除服务路由                               |
+| `POST`   | `/admin/routes/:id/enable`  | JWT + RBAC | 启用服务路由                               |
+| `POST`   | `/admin/routes/:id/disable` | JWT + RBAC | 禁用服务路由                               |
+| `POST`   | `/admin/routes/reload`      | JWT + RBAC | 手动触发路由热更新                         |
+| `GET`    | `/admin/whitelists`         | JWT + RBAC | 列出所有白名单                             |
+| `POST`   | `/admin/whitelists`         | JWT + RBAC | 新增白名单条目                             |
+| `DELETE` | `/admin/whitelists/:id`     | JWT + RBAC | 删除白名单条目                             |
+| `GET`    | `/admin/logs`               | JWT + RBAC | 分页查询网关访问日志（默认最近 24 小时）   |
+| `GET`    | `/admin/logs/summary`       | JWT + RBAC | 访问日志聚合统计（错误率、P50/P95、Top 榜）|
+| `GET`    | `/admin/logs/retention`     | JWT + RBAC | 查看分级保留天数与表内时间跨度/总行数      |
+| `GET`    | `/admin/logs/export`        | JWT + RBAC | 按相同筛选条件导出 CSV（UTF-8 BOM，上限 10 万条） |
 
 ### 代理路由（动态，DB 配置）
 
@@ -509,25 +552,31 @@ PostgreSQL                   ← 共享数据库
 
 ## 🧪 测试与质量现状
 
-**Go 单元测试 88 个测试函数 / 17 个测试文件 / 10 个包**，`go test ./...` 全绿。覆盖正/负向鉴权、路由最长前缀匹配与热更新、白名单、权限缓存、访问日志异步写入等。另有三条真实链路验证：① 鉴权（200/401/403）；② 路由热更新（改库→reload 周期→生效，不重启）；③ CORS（白名单内来源通过、其他 403 空 body + `Vary: Origin`）。
+**Go 单元测试 90 个测试函数 / 17 个测试文件 / 11 个包**，`go test ./...` 全绿。覆盖正/负向鉴权、路径穿越防护、路由分段边界最长前缀匹配与热更新、白名单、权限缓存、请求体脱敏、访问日志异步写入与分级归档清理等。另有三条真实链路验证：① 鉴权（200/401/403）；② 路由热更新（改库→reload 周期→生效，不重启）；③ CORS（白名单内来源通过、其他 403 空 body + `Vary: Origin`）。
 
 ## ⚠️ 已知限制
 
 - **无熔断 / 限流 / 重试**：后端慢了就是整体慢。
-- **CORS 白名单手工维护**，新域名忘了加就是浏览器侧 403（空 body，很容易误判成鉴权失败）。
-- **权限缓存有窗口**：改权限后最多 `CacheTTL` 秒才生效。
+- **CORS 来源需显式放行**：内置本地/演示默认域名外，新增前端域名须通过 `app.AllowOrigins` 或 `ZEBRA_GW_APP_ALLOWORIGINS` 追加；漏配时浏览器的非 GET 请求会直接返回空 body 的 403（很容易误判成鉴权失败）。
+- **权限缓存有窗口**：若未配置 `ZEBRA_INTERNAL_TOKEN` 联动主动清缓存，改权限后最多 `CacheTTL` 秒（默认 300s）才生效。
+- **`/metrics` 无内置 IP 限制**：网关监听 `:4121` 所有网卡且 `/metrics` 在白名单内，公网边缘 Nginx / Ingress 必须显式屏蔽 `/metrics`。
 
 ---
 
 ## 🔐 凭据与配置
 
-本仓库**不含真实凭据**：`config/configs.yaml` 中的 `DatabaseURL`、`JWTSecret` 等敏感字段已清空，由环境变量（前缀 `ZEBRA_GW_APP_`）注入。
+本仓库**不含真实凭据**：`config/configs.yaml` 中的 `DatabaseURL`、`JWTSecret` 等敏感字段已清空，由环境变量注入。
 
 | 变量 | 用途 |
 |---|---|
 | `ZEBRA_GW_APP_JWTSECRET` | JWT 签名密钥，必须与 ZebraRBAC `SECRET_KEY` 一致 |
 | `ZEBRA_GW_APP_DATABASEURL` | PostgreSQL 16 连接（`zebra_gateway` 库，存路由配置与访问日志） |
 | `ZEBRA_GW_APP_RBACURL` | ZebraRBAC 服务地址 |
+| `ZEBRA_GW_APP_ALLOWORIGINS` | 追加允许的 CORS 来源（逗号分隔，如 `https://a.com,https://b.com`） |
+| `ZEBRA_GW_NACOS_SERVER_ADDR` | Nacos 地址（本地无 Nacos 时设为 `""` 跳过连接） |
+| `ZEBRA_INTERNAL_TOKEN` | 校验 `POST /__internal/purge-auth-cache` 的内部令牌（与 ZebraRBAC 保持一致） |
+| `ZEBRA_ACCESS_LOG_KEEP_DAYS` / `ZEBRA_ACCESS_LOG_KEEP_DAYS_WRITE` | 访问日志分级保留天数（读请求默认 `30` 天，写请求默认 `180` 天） |
+| `ZEBRA_ACCESS_LOG_ARCHIVE_DIR` | 过期访问日志删除前的 `.jsonl.gz` 归档目录（未设置则直接分批删除） |
 
 ## 🔗 相关仓库
 
@@ -549,8 +598,9 @@ PostgreSQL                   ← 共享数据库
 
 ## 📚 文档
 
-- 平台架构、AI Native 设计、运维手册、路线图：`ZebraAgent/docs/`（ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP）
-- 项目门面与一键演示栈：`../zebraops`
+- 本仓库参考文档：[docs/configuration.md](./docs/configuration.md)（配置项）、[docs/errors.md](./docs/errors.md)（错误码）、[docs/schema.md](./docs/schema.md)（表结构）
+- 平台架构、AI Native 设计、运维手册、路线图：[ZebraAgent/docs](https://github.com/ZebraOps/zebra-agent/tree/main/docs)（ARCHITECTURE / AI-NATIVE / OPERATIONS / ROADMAP）
+- 项目门面与一键演示栈：[zebraops](https://github.com/ZebraOps/zebraops)
 
 
 ---
@@ -571,55 +621,54 @@ POST /rag/query  →  http://host.docker.internal:4124/api/query
 ```
 
 容器访问宿主回环用 `host.docker.internal`，不必让宿主服务绑 `0.0.0.0`。
-改完 `docker restart zebra-gateway`（或在 `/route` 页面触发重载）即生效。
+改完调用 `POST /admin/routes/reload`（或在前端路由管理页面触发重载 / 等待 30s 自动同步）即生效。
 
 ---
 
 ## 📊 访问日志 / 平台审计
 
-每次请求落 `gateway_access_log` 表，用于回答「谁在什么时候调了哪个接口、结果如何」。
-查询接口 `GET /admin/logs`（列表）、`/admin/logs/summary`（统计）、`/admin/logs/retention`（保留情况），
-前端在 **平台管理 → 平台治理 → 全局日志**（`/governance/logs`）。
+每次请求落 `gateway_access_log` 表，用于回答「谁在什么时候调了哪个接口、传了什么参数、结果如何」。
+查询接口：`GET /admin/logs`（列表）、`GET /admin/logs/summary`（统计）、`GET /admin/logs/retention`（保留情况）、`GET /admin/logs/export`（CSV 导出），前端位于 **平台管理 → 平台治理 → 全局日志**（`/governance/logs`）。
 
 | 列 | 说明 |
 |---|---|
-| `ts` `user_id` `username` | 谁、什么时候（未登录请求 username 为空） |
-| `method` `path` `query` | 调了什么。**path 是客户端原始路径**，不是 rewrite 之后的上游路径 |
-| `status` `latency_ms` `bytes` | 结果与耗时 |
-| `ip` `user_agent` | 来源 |
-| `trace_id` | 网关生成并透传 `X-Request-Id`，可串后端与 AI 工具调用 |
-| `hit_prefix` `upstream` | 命中了哪条路由、转发到哪台机器 |
+| `ts` `user_id` `username` | 谁、什么时候（未登录请求 `username` 为空） |
+| `method` `path` `query` | 调了什么。**`path` 是客户端原始路径**（非 rewrite 后的上游路径），`query` 中的敏感参数自动脱敏为 `[REDACTED]` |
+| `status` `latency_ms` `bytes` | HTTP 状态码、耗时（毫秒）与响应字节数 |
+| `ip` `user_agent` | 客户端来源 |
+| `trace_id` | 网关生成或沿用并透传 `X-Request-Id`，可串联后端与 AI 工具调用 |
+| `hit_prefix` `upstream` | 命中的路由前缀与实际转发目标地址 |
+| `request_body` `request_body_bytes` | 脱敏后的请求体摘要（上限 8,000 字符）与原始请求体字节数 |
+| `auth_note` | 未鉴权登录请求的声称身份（如 `login_attempt:<username>`），与可信 `username` 列严格隔离 |
 
-三个刻意的取舍：
+三个核心设计取舍：
 
-1. **不记请求体**。里面有口令、token、配置内容；要查「改了什么」请看业务方审计。
-2. **异步写库**：请求路径上只做一次 channel 发送，满了就丢并计数（`dropped`），
-   不让审计拖慢业务。丢日志会告警，不会静默。
-3. **不记 OPTIONS / `/health` / `/swagger` / `/admin/logs` 自身**。这几类占了量的大头，
-   写进去只会把真正的线索淹掉；查日志本身更不能产生日志。
+1. **请求体受控采集与自动脱敏**（`internal/audit/body.go`）：仅对非 `GET`/`HEAD` 且非二进制/非 `multipart/*` 请求最多预读前 **64 KB**（读后重建 `Request.Body` 流，不影响反向代理转发）；对 JSON、表单及 Query 中命中 `password`、`token`、`secret`、`api_key`、`authorization`、`cookie`、`private_key`、`kubeconfig` 等敏感键名的非空值递归替换为 `[REDACTED]`，最终截断至 **8,000 字符**落库（`multipart/*` 与二进制流只记录类型占位与 `request_body_bytes`）。
+2. **异步批量写库**：请求路径上只做一次非阻塞 channel 发送，队列满则丢弃并原子计数（`dropped`），下一批成功落库时输出告警，绝不阻塞业务请求也绝不静默丢日志。
+3. **跳过高频无审计价值路径**：不记录 `OPTIONS` 预检、`/health`、`/favicon.ico`、`/swagger*`、`/__internal*` 以及 `/admin/logs*` 自身（避免查日志产生新日志滚雪球）。
 
-保留策略与容量（启动参数，改完重启容器）：
+分级保留策略、归档与队列参数（环境变量，修改后需重启）：
 
 ```bash
-ZEBRA_ACCESS_LOG_KEEP_DAYS=30    # 保留天数，每天清理一次，分批删（默认 30）
-ZEBRA_ACCESS_LOG_BUFFER=4096     # 内存队列长度
-ZEBRA_ACCESS_LOG_BATCH=200       # 单批写库行数
+ZEBRA_ACCESS_LOG_KEEP_DAYS=30        # GET/HEAD 读请求保留天数（默认 30，每日分批清理）
+ZEBRA_ACCESS_LOG_KEEP_DAYS_WRITE=180 # POST/PUT/PATCH/DELETE 写请求保留天数（默认 180，写操作留存更久；若小于读天数自动抬齐）
+ZEBRA_ACCESS_LOG_ARCHIVE_DIR=""      # 可选：删除过期记录前先归档为 access-log-<ts>-<read|write>.jsonl.gz；归档失败则中止删除
+ZEBRA_ACCESS_LOG_BUFFER=4096         # 内存异步队列长度
+ZEBRA_ACCESS_LOG_BATCH=200           # 单批写库行数
 ```
 
-> 和 `ZebraCICD` 的 `/cicd/api/audit-logs`（操作审计）互补：那张表记**业务动作**
-> （发布了什么、重启了哪个 Pod），这张表记**请求**——被权限拦下的 403 只在这里能看到。
+> 也可运行 `go run ./cmd/purge-once` 手动执行一次归档与过期清理。
+> 和 `ZebraCICD` 的 `/cicd/api/audit-logs`（业务动作审计）互补：那张表记**业务动作**（发布了什么、重启了哪个 Pod），这张表记**网关入口请求**——被权限拦下的 401/403 只在这里能看到。
 
-## 🔀 下游路由（alert / job）
+## 🔀 下游路由（alert / job）与 CORS
 
-网关除原有 rbac / cicd / infra / agent / rag 外，新增两条：
+网关除 `rbac` / `cicd` / `agent` / `rag` 外，下游告警与作业服务的路由规则如下：
 
-| 前缀 | 目标 | 说明 |
-|---|---|---|
-| `/alert` | `http://host.docker.internal:4127` | ZebraAlert（告警接入 / 预案 / 映射） |
-| `/job` | `http://host.docker.internal:4128` | ZebraJob（任务调度 / 编排 / 审批） |
+| 前缀 | 目标（容器内访问宿主机示例） | `rewrite` | 说明 |
+|---|---|---|---|
+| `/alert` | `http://host.docker.internal:4127` | `/alert` | ZebraAlert（告警接入 / 预案 / 映射） |
+| `/job` | `http://host.docker.internal:4128` | `/job` | ZebraJob（任务调度 / 编排 / 审批） |
 
-两条都在 `config/configs.yaml` 的 `service_routes` 与数据库 `zebra_gateway.service_routes` 里各有一份，
-改完要等热重载（约 30–40 秒）。白名单同步加了 `/alert/health`。
-
-**CORS 白名单是硬编码的**（`main.go`：4120 / 18080 / zebra.zops.org.cn）。换了前端 dev 端口后
-所有 POST 会 403 且响应体为空，GET 却正常——看起来像权限问题，其实是 Origin 不在白名单。
+- **关于 `rewrite`**：网关转发时会先剥离 `prefix` 再拼接 `rewrite`。由于 `ZebraAlert` 和 `ZebraJob` 自身接口已带 `/alert/...` 与 `/job/...` 前缀，因此 `rewrite` 需设为 `"/alert"` 与 `"/job"`（而非 `"/api"`）。
+- **配置位置**：YAML 初始种子位于 `config/configs.yaml` 的 `services:` 键下（仅首次空库启动时导入 PostgreSQL 的 `zebra_gateway.service_routes` 表）；已有库新增或修改路由请通过 `/admin/routes` API、`zebra-gw` CLI 或写库后等待 `RouteReloadInterval`（默认 30s）热重载。白名单中同步包含 `/alert/health` 与 `POST /alert/api/ingest/*`。
+- **CORS 动态扩展**：`main.go` 内置了本地与演示默认来源（`4120`、`18080`、`https://zebra.zops.org.cn`），同时支持通过 `config/configs.yaml` 的 `app.AllowOrigins` 列表或环境变量 `ZEBRA_GW_APP_ALLOWORIGINS="https://your-domain.example.com"` 动态追加来源。若切换前端端口或域名后未加入白名单，浏览器侧所有非 GET 请求会因带 `Origin` 头被 `gin-cors` 直接拦截为 **403（空响应体）**，而 GET 请求正常——排查此类现象时优先检查 CORS 配置。
